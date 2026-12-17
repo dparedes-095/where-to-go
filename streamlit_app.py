@@ -142,7 +142,7 @@ def apply(rows, edits):
         a = draft[key]
         for field in ("name","date","start","end","place","notes"):
             if e.get(field) is not None:
-                a[field] = e[field].strip()
+                a[field] = optional_text(e[field]) if field in ("place","notes") else e[field].strip()
         if not a["name"] or len(a["name"])>160:
             raise ValueError("Use an activity name of 1–160 characters.")
         if a["date"] not in [day(n).isoformat() for n in range(3,18)]:
@@ -374,6 +374,16 @@ def normalize_place(value):
     text=unicodedata.normalize("NFKD",value.casefold())
     return re.sub(r"[^\w]+"," ","".join(c for c in text if not unicodedata.combining(c))).strip()
 
+def optional_text(value):
+    value=(value or "").strip()
+    return "" if value.casefold() in {"null","none","undefined"} else value
+
+def activity_detail(a):
+    place=optional_text(a["place"])
+    if place and f" {normalize_place(place)} " in f" {normalize_place(a['name'])} ":
+        place=""
+    return " · ".join(filter(None,(place,optional_text(a["notes"]))))
+
 def locate(a):
     # Explicit street addresses take precedence. Don't infer a specific branch from a chain.
     place=a["place"].strip()
@@ -414,6 +424,11 @@ def category(activity):
                 return key
     return "other"
 
+WARNING_COLORS={"tight":"#ffdb70","short":"#ffab60","conflict":"#ff7777"}
+
+def warning(message,level="conflict"):
+    return dict(message=message,level=level,color=WARNING_COLORS[level])
+
 def day_advice(n,rows):
     acts=[a for a in rows if a["date"]==day(n).isoformat() and a["id"] not in train_ids]
     advice=[]
@@ -430,16 +445,16 @@ def day_advice(n,rows):
                 if end is not None and be is not None:
                     overlap=min(end,be)-max(start,bs)
                     if overlap>0:
-                        warnings.append(f'{overlap} min overlap with {b["name"]}')
+                        warnings.append(warning(f'{overlap} min overlap with {b["name"]}'))
                 elif start==bs:
-                    warnings.append(f'Same start as {b["name"]}')
+                    warnings.append(warning(f'Same start as {b["name"]}'))
                 elif (be is not None and bs<start<be) or (end is not None and start<bs<end):
-                    warnings.append(f'Time conflict with {b["name"]}')
+                    warnings.append(warning(f'Time conflict with {b["name"]}'))
             for train in rows:
                 if train["id"]==f"train-{n}" and train["start"]:
                     t=minutes(train["start"])
                     if t==start or end is not None and start<t<end:
-                        warnings.append("Conflicts with train departure")
+                        warnings.append(warning("Conflicts with train departure"))
         if advice:
             last=advice[-1]
             hop=HOPS.get(tuple(sorted([last["zone"],zone]))) if zone and last["zone"] else None
@@ -449,7 +464,7 @@ def day_advice(n,rows):
                 if start is not None and last["end"] is not None:
                     gap=start-last["end"]
                     if 0<=gap<hi:
-                        warnings.append(("Too little time" if gap<lo else "Tight connection")+f" · {gap} min available")
+                        warnings.append(warning(("Insufficient travel time" if gap<lo else "Tight connection")+f" · {gap} min available", "short" if gap<lo else "tight"))
         advice.append(dict(category=category(a),zone=zone,address=address,travel=travel,warnings=warnings,end=end))
         prior.append((a,start,end))
     return advice
@@ -471,7 +486,7 @@ def cards(d,rows):
         items.append(("rail",transfers[d.day],label,""))
     for a in rows:
         if a["id"] not in train_ids and a["date"]==d.isoformat():
-            items.append(("activity",a["name"],when(a)," · ".join(filter(None,(a["place"],a["notes"])))))
+            items.append(("activity",a["name"],when(a),activity_detail(a)))
     return items
 
 CSS = """
@@ -524,7 +539,7 @@ export default function({parentElement,data,setTriggerValue}) {
      const sub=lines(el.querySelector('small').textContent,14,500);
      return {title,sub,type:el.classList[1],tone:data.palette[el.classList[2]],height:23+title.length*21+sub.length*19};
     });
-    return {num:cell.querySelector('strong').textContent,active:!cell.disabled,events,
+    return {num:cell.querySelector('strong').textContent,active:!cell.disabled,signal:cell.style.getPropertyValue("--signal"),events,
      height:events.reduce((sum,e)=>sum+e.height+7,52)};
    });
    const weeks=[];
@@ -557,6 +572,7 @@ export default function({parentElement,data,setTriggerValue}) {
      box(x,y,col,week.h,'#334155');
      box(x+1,y+1,col-2,week.h-2,d.active?'#142137':'#0f192b');
      label(d.num,x+14,y+30,19,d.active?'#ffffff':'#8191aa',700);
+     if(d.signal)box(x+48,y+18,10,10,d.signal,5);
      let cy=y+43;
      for(const e of d.events){
       box(x+9,cy,col-18,e.height,e.tone?.[1]||colors[e.type],11);
@@ -693,7 +709,7 @@ export default function({parentElement,data,setTriggerValue}) {
     y=line(title,y+9,46,'#ffffff',true);
     y=line(detail,y,32,'#c2cedc');
     if(hint.address)y=line(hint.address,y,30,'#92d6c7');
-    for(const msg of hint.warnings||[])y=line(msg,y,30,'#ffbf71');
+    for(const msg of hint.warnings||[])y=line(msg.message,y,30,msg.color);
     marks.push([start,y-start-16,accent]);y+=65;
   }
   const height=Math.max(1920,y+220);
@@ -759,7 +775,10 @@ def month(rows,selected):
             attr = f'data-day="{d.day}"' if use else "disabled"
             state = " chosen" if d==selected else ""
             hints=day_advice(d.day,rows) if use else []
-            if any(a["warnings"] for a in hints):
+            levels={w["level"] for a in hints for w in a["warnings"]}
+            if levels:
+                level=next(k for k in ("conflict","short","tight") if k in levels)
+                attr+=f' style="--signal:{WARNING_COLORS[level]}"'
                 state+=" flagged"
                 attr+=' title="Check schedule for overlaps or short transfers"'
             html += f'<button type="button" class="cell{state}" {attr}><strong>{d.day}</strong>'
@@ -819,7 +838,7 @@ def day_view(item,tomorrow):
         if hint.get("address"):
             extra=f'<details class="address"><summary>Address</summary>{escape(hint["address"])}</details>'
         for msg in hint.get("warnings",[]):
-            extra+=f'<div class="caution">{escape(msg)}</div>' 
+            extra+=f'<div class="caution" style="color:{msg["color"]}">{escape(msg["message"])}</div>'
         marker=kind+" "+hint["category"] if kind=="activity" else kind
         html+=f'<section><i class="{marker}"></i><div><small>{escape(sub)}</small><b>{escape(title)}</b><span>{escape(detail)}</span>{extra}</div></section>'
     if not any(e[0]=="activity" for e in item["events"]):
@@ -835,7 +854,7 @@ GRID_HTML="""
 <div class="pngBar"><button class="download">Month PNG ↓</button><button class="portrait">Day PNG ↓</button><button class="pdf">Trip PDF ↓</button><small class="pngStatus"></small></div></div>
 """
 EXTRA="""
-.cell.flagged strong::after{content:"";display:inline-block;width:6px;height:6px;background:#ffbf71;border-radius:50%;margin:0 0 3px 5px}
+.cell.flagged strong::after{content:"";display:inline-block;width:6px;height:6px;background:var(--signal,#ffbf71);border-radius:50%;margin:0 0 3px 5px}
 .address{font-size:13px;color:#c2cedc;line-height:1.5;user-select:text;margin-top:4px}
 .address summary{font-size:12px;color:#92d6c7;cursor:pointer;width:fit-content}
 .hop{font-size:12px;color:#afc1d6;padding:7px 0 7px 18px;border-top:1px solid #263549}
@@ -1220,7 +1239,7 @@ def main(preview=False):
                 for label,items,other in [("Before",rows,active),("After",active,rows)]:
                     for a in items:
                         if a not in other:
-                            st.text(" · ".join(filter(None,[label,a["date"],when(a),a["name"],a["place"],a["notes"]])))
+                            st.text(" · ".join(filter(None,[label,a["date"],when(a),a["name"],optional_text(a["place"]),optional_text(a["notes"])])))
         display_grid(active,s,s.get("density","Auto"))
         st.divider()
         local=modified.astimezone(ZoneInfo("America/Chicago"))
