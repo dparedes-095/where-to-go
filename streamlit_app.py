@@ -387,6 +387,33 @@ def locate(a):
 def minutes(t):
     return int(t[:2])*60+int(t[3:]) if t else None
 
+# Display-only categories. Keep saved activities and photo matching independent.
+PALETTE = {
+    "sights": ("#70baff","#192c41"),
+    "food": ("#ff9981","#27282f"),
+    "shopping": ("#c7a2ff","#222941"),
+    "attractions": ("#f4c36a","#262c32"),
+    "nightlife": ("#ee91bf","#262838"),
+    "other": ("#bacbdc","#213143"),
+}
+CATEGORIES = [
+    ("nightlife",r"izakayas?|drinks?|cocktails?|nightcap|pubs?|bars?|nightlife|karaoke|beer|sake|happy hour|nightclubs?|speakeasy|居酒屋"),
+    ("food",r"breakfast|buffet|lunch|brunch|dinner|diner|food|meals?|restaurants?|dining|baker(?:y|ies)|cafes?|coffee|latte|tea|matcha|desserts?|snacks?|ice cream|sweets?|pizza|pasta|ramen|udon|soba|bento|sushi|curry|takoyaki|pancakes?|starbucks|朝食|ランチ|カフェ|抹茶"),
+    ("attractions",r"super nintendo world|universal(?: studios)?|usj|disney(?:land|sea| land| sea)?|legoland|theme parks?|auto messe|oam|(?:auto|car) (?:show|expo)|concerts?|festivals?|aquariums?|kaiyukan|zoos?|teamlab|ディズニー|海遊館"),
+    ("shopping",r"shopping|shops?|stores?|markets?|mall|parco|souvenirs?|thrift(?:ing)?|vintage|retail|outlets?|donki|don quijote|uniqlo|nintendo|lego|pokemon center|kuromon|買い物|黒門市場"),
+    ("attractions",r"arcades?|game centers?|gigo|rides?|shows?|tickets?|events?"),
+    ("sights",r"sightseeing|castle|shrines?|temples?|torii|towers?|sky ?tree|sky building|observatory|viewpoint|museums?|galler(?:y|ies)|gardens?|parks?|bamboo|forest|stroll(?:ing)?|walk(?:ing)?|explore|side streets?|senso ?ji|fushimi inari|kinkaku ?ji|arashiyama|dotonbori|mount fuji|神社|大阪城|伏見稲荷|浅草寺"),
+]
+CATEGORY_RULES=[(key,re.compile(r"(?<![a-z0-9])(?:"+pattern+r")(?![a-z0-9])")) for key,pattern in CATEGORIES]
+
+def category(activity):
+    for field in ("name","place"):
+        text=normalize_place(activity.get(field,""))
+        for key,pattern in CATEGORY_RULES:
+            if pattern.search(text):
+                return key
+    return "other"
+
 def day_advice(n,rows):
     acts=[a for a in rows if a["date"]==day(n).isoformat() and a["id"] not in train_ids]
     advice=[]
@@ -423,7 +450,7 @@ def day_advice(n,rows):
                     gap=start-last["end"]
                     if 0<=gap<hi:
                         warnings.append(("Too little time" if gap<lo else "Tight connection")+f" · {gap} min available")
-        advice.append(dict(zone=zone,address=address,travel=travel,warnings=warnings,end=end))
+        advice.append(dict(category=category(a),zone=zone,address=address,travel=travel,warnings=warnings,end=end))
         prior.append((a,start,end))
     return advice
 
@@ -495,7 +522,7 @@ export default function({parentElement,data,setTriggerValue}) {
     const events=Array.from(cell.querySelectorAll('.pill'),el=>{
      const title=lines(el.querySelector('b').textContent,16,700);
      const sub=lines(el.querySelector('small').textContent,14,500);
-     return {title,sub,type:el.classList[1],height:23+title.length*21+sub.length*19};
+     return {title,sub,type:el.classList[1],tone:data.palette[el.classList[2]],height:23+title.length*21+sub.length*19};
     });
     return {num:cell.querySelector('strong').textContent,active:!cell.disabled,events,
      height:events.reduce((sum,e)=>sum+e.height+7,52)};
@@ -532,10 +559,11 @@ export default function({parentElement,data,setTriggerValue}) {
      label(d.num,x+14,y+30,19,d.active?'#ffffff':'#8191aa',700);
      let cy=y+43;
      for(const e of d.events){
-      box(x+9,cy,col-18,e.height,colors[e.type],11);
+      box(x+9,cy,col-18,e.height,e.tone?.[1]||colors[e.type],11);
+      if(e.tone)box(x+9,cy+5,4,e.height-10,e.tone[0],2);
       if(e.type==='air')box(x+9,cy+7,4,e.height-14,'#fbbf24',2);
       let ty=cy+25;
-      for(const t of e.title){label(t,x+24,ty,16,'#fff',700);ty+=21}
+      for(const t of e.title){label(t,x+24,ty,16,e.tone?.[0]||'#fff',700);ty+=21}
       for(const t of e.sub){label(t,x+24,ty,14,'#f1f5f9');ty+=19}
       cy+=e.height+7;
      }
@@ -658,14 +686,15 @@ export default function({parentElement,data,setTriggerValue}) {
   const marks=[];
   for(const [idx,[kind,title,sub,detail]] of d.events.entries()){
     const hint=d.hints[idx];
+    const accent=data.palette[hint.category]?.[0]||colors[kind];
     if(hint.travel)y=line(hint.travel,y,30,'#acc0da')+18;
     const start=y-32;
-    y=line(sub,y,34,colors[kind],true);
+    y=line(sub,y,34,accent,true);
     y=line(title,y+9,46,'#ffffff',true);
     y=line(detail,y,32,'#c2cedc');
     if(hint.address)y=line(hint.address,y,30,'#92d6c7');
     for(const msg of hint.warnings||[])y=line(msg,y,30,'#ffbf71');
-    marks.push([start,y-start-16,colors[kind]]);y+=65;
+    marks.push([start,y-start-16,accent]);y+=65;
   }
   const height=Math.max(1920,y+220);
   const factor=Math.min(1,14500/height);
@@ -729,12 +758,16 @@ def month(rows,selected):
             use = day(3)<=d<=day(17)
             attr = f'data-day="{d.day}"' if use else "disabled"
             state = " chosen" if d==selected else ""
-            if use and any(a["warnings"] for a in day_advice(d.day,rows)):
+            hints=day_advice(d.day,rows) if use else []
+            if any(a["warnings"] for a in hints):
                 state+=" flagged"
                 attr+=' title="Check schedule for overlaps or short transfers"'
             html += f'<button type="button" class="cell{state}" {attr}><strong>{d.day}</strong>'
             if use:
+                categories=iter(hints)
                 for color,title,sub,_ in cards(d,rows):
+                    if color=="activity":
+                        color+=" "+next(categories)["category"]
                     html += f'<span class="pill {color}"><b>{escape(title)}</b><small>{escape(sub)}</small></span>'
             html += '</button>'
     return html+'</div>'
@@ -787,7 +820,8 @@ def day_view(item,tomorrow):
             extra=f'<details class="address"><summary>Address</summary>{escape(hint["address"])}</details>'
         for msg in hint.get("warnings",[]):
             extra+=f'<div class="caution">{escape(msg)}</div>' 
-        html+=f'<section><i class="{kind}"></i><div><small>{escape(sub)}</small><b>{escape(title)}</b><span>{escape(detail)}</span>{extra}</div></section>'
+        marker=kind+" "+hint["category"] if kind=="activity" else kind
+        html+=f'<section><i class="{marker}"></i><div><small>{escape(sub)}</small><b>{escape(title)}</b><span>{escape(detail)}</span>{extra}</div></section>'
     if not any(e[0]=="activity" for e in item["events"]):
         html+='<p>Open for activities</p>'
     if tomorrow:
@@ -865,12 +899,12 @@ THEME="""
 .stApp button[kind*=econdary],.stApp a[kind*=econdary]{background:#172638;border-color:#33465b;color:#fff}
 .stApp button[kind*=rimary]{background:#94ddca;border:none}
 .stApp button[kind*=rimary] p{color:#102321!important;font-weight:650}
-.stApp .st-key-passes,.stApp .st-key-lodging,.stApp .st-key-manage{max-width:970px;margin:auto}
+.stApp .st-key-passes,.stApp .st-key-lodging{max-width:970px;margin:auto}
 .brand{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
 .brand strong{font:650 34px system-ui;letter-spacing:-1.4px;color:white}
 .sun{display:inline-block;background:#fa7268;border-radius:50%;height:19px;width:19px;margin-right:12px}
 .brand small,.muted{color:#aec1d5;font:500 13px system-ui}.brand small{margin-left:22px}
-.state{color:#92dbc4;font-size:13px}.route{margin-top:16px;display:flex;align-items:center;gap:12px;font-size:13px;color:#b8cadd}
+.route{margin-top:16px;display:flex;align-items:center;gap:12px;font-size:13px;color:#b8cadd}
 .route i{height:1px;flex:1;background:#334359}
 .pass{background:#142236;border:1px solid #2f4157;border-radius:16px;padding:22px 25px;color:#e7edf7}
 .pass .line{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
@@ -888,7 +922,7 @@ THEME="""
 .stApp:has(.st-key-editbar input:not(:checked)) .st-key-command{display:none}
 .stApp .st-key-editbar label{cursor:pointer}
 }
-@media(max-width:980px){.route,.brand small{display:none}.brand strong{font-size:26px}.pass{padding:14px}.pass .codes{font-size:25px}.stMainBlockContainer{padding:3.6rem 4% 4rem}.pass .line strong{font-size:18px}.state{font-size:11px}}
+@media(max-width:980px){.route,.brand small{display:none}.brand strong{font-size:26px}.pass{padding:14px}.pass .codes{font-size:25px}.stMainBlockContainer{padding:3.6rem 4% 4rem}.pass .line strong{font-size:18px}}
 </style>
 """
 # Specific attractions take precedence over broader neighborhood matches.
@@ -988,8 +1022,10 @@ SCENES="""
 @container(max-width:520px){.shell[data-mode=day] .scene{height:152px}}
 """
 
+ACCENTS="".join(f".pill.activity.{k}{{background:{bg};color:{fg};border-left:3px solid {fg}}}i.activity.{k}{{background:{fg}}}" for k,(fg,bg) in PALETTE.items())
+
 def display_grid(active,s,density):
-    grid=st.components.v2.component("japan_month",html=GRID_HTML,css=CSS+EXTRA+SCENES,js=JS)
+    grid=st.components.v2.component("japan_month",html=GRID_HTML,css=CSS+EXTRA+SCENES+ACCENTS,js=JS)
     def choose():
         n=s["calendar"].get("pick")
         if n in range(3,18):
@@ -999,7 +1035,7 @@ def display_grid(active,s,density):
     position=s.get("placement","Beside")
     keys=photo_keys(s.selected.day,active,inline=position!="Header") if s.get("photos_enabled",True) else []
     photos=[photo_markup(k) for k in keys]
-    grid(data=dict(position=position,slots=photos if position!="Header" else [],scenes=list(filter(None,photos)) if position=="Header" else [],html=month(active,s.selected),draft=s.draft is not None,density=density,
+    grid(data=dict(palette=PALETTE,position=position,slots=photos if position!="Header" else [],scenes=list(filter(None,photos)) if position=="Header" else [],html=month(active,s.selected),draft=s.draft is not None,density=density,
                    selected=s.selected.day,days=days,today=pages[s.selected.day-3],all="".join(pages)),
          key="calendar",on_pick_change=choose)
 
@@ -1039,6 +1075,50 @@ def flight_tab():
     chart.update_layout(height=230,xaxis_type="date",yaxis_autorange="reversed",showlegend=False,margin=dict(t=8,b=10))
     st.plotly_chart(chart)
 
+TRAIN_MINUTES = 150  # Planning estimate. No live tracking.
+
+def chapter(rows,now):
+    def instant(n,t,airport):
+        return datetime.fromisoformat(f"{day(n)}T{t}").replace(tzinfo=ZoneInfo(zones[airport])).astimezone(timezone.utc)
+    def train(n):
+        t=next((a["start"] for a in rows if a["id"]==f"train-{n}"),"")
+        return instant(n,t,"NRT")+timedelta(minutes=TRAIN_MINUTES) if t else instant(n,"12:00","NRT")
+    def arrival(i):
+        _,airport,_,_,n,t,_=flights[i]
+        return instant(n,t,airport)
+    index=sum(now>=a for a in [arrival(1),train(8),train(13),arrival(2)])
+    city=("Seattle","Tokyo","Osaka","Tokyo","Seattle")[index]
+    local=now.astimezone(ZoneInfo(zones["SEA" if city=="Seattle" else "NRT"])).date()
+    delta=(local-day(3)).days
+    note=(f"{-delta} day{'s' if delta!=-1 else ''} until departure" if delta<0 else
+          f"Day {delta+1} of 15" if delta<15 else "February 2027")
+    return index,city+" · "+("Washington" if city=="Seattle" else "Japan"),note
+
+@st.fragment(run_every=30)
+def destination_header(rows):
+    index,city,note=chapter(rows,datetime.now(timezone.utc))
+    scene=""
+    try:
+        with ZipFile(Path(__file__).with_name("backgrounds.zip")) as z:
+            photo=base64.b64encode(z.read(f"{index}.webp")).decode("ascii")
+        focus=[36,46,50,39,40][index]
+        scene=f""".stApp:before{{content:"";position:absolute;inset:0 0 auto;height:clamp(300px,31vw,490px);
+        pointer-events:none;background:linear-gradient(180deg,#08142473,#081424a6 38%,#0c1522 97%),
+        linear-gradient(90deg,#08142461,transparent 55%,#08142488),url(data:image/webp;base64,{photo}) center {focus}% / cover no-repeat}}
+        .stApp [data-testid="stHeader"]{{background:transparent}}"""
+    except (OSError,KeyError,BadZipFile,RuntimeError):
+        pass
+    st.html(f"""<style>{scene}
+    .destination{{text-align:right;font:500 12px system-ui;color:#e1e9f2;text-shadow:0 1px 5px #051120}}
+    .destination b{{display:block;font-size:11px;text-transform:uppercase;letter-spacing:1.6px;color:#adf0e1;margin-bottom:4px}}
+    @media(max-width:700px){{.brand{{gap:4px;flex-wrap:nowrap}}
+    .destination b{{font-size:10px;letter-spacing:.7px}}.destination{{font-size:11px}}.brand strong{{font-size:23px}}}}
+    </style>
+    <div class="brand"><div><strong><i class="sun"></i>Japan 2027</strong><small>February 3 – 17　 /　 15 days</small></div>
+    <div class="destination" title="Scheduled arrivals · Train arrival estimated"><b>{city}</b>{note}</div></div>
+    <div class="route">Orlando<i></i>Seattle<i></i>Tokyo<i></i>Osaka<i></i>Tokyo<i></i>Seattle<i></i>Orlando</div>""")
+
+
 def main(preview=False):
     st.set_page_config(page_title="Japan 2027",page_icon="🇯🇵",layout="wide")
     st.html(THEME)
@@ -1076,8 +1156,7 @@ def main(preview=False):
     if conflict:
         st.warning("A newer itinerary is on S3. Your draft is preserved. Export it before discarding changes to reload the saved plan.")
     pending=s.draft is not None
-    state="Unsaved draft" if pending else ("Sample itinerary" if preview else "Saved to S3")
-    st.html(f'<div class="brand"><div><strong><i class="sun"></i>Japan 2027</strong><small>February 3 – 17　 /　 15 days</small></div><span class="state">●　{state}</span></div><div class="route">Orlando<i></i>Seattle<i></i>Tokyo<i></i>Osaka<i></i>Tokyo<i></i>Seattle<i></i>Orlando</div>')
+    destination_header(s.draft if pending else rows)
     itinerary,air,stay = st.tabs(["Itinerary","Flights","Hotels"])
     with air,st.container(key="passes"):
         flight_tab()
@@ -1091,8 +1170,6 @@ def main(preview=False):
             <div class="line" style="margin-top:12px"><strong>{name}</strong><a href="https://www.google.com/maps/search/?api=1&query={quote_plus(name)}" target="_blank" rel="noopener noreferrer">Map ↗</a></div>
             <div class="muted" style="margin-top:7px">{day(first):%a}, Feb {first}　 →　 {day(last):%a}, Feb {last}</div></div>""")
     with itinerary:
-        if s.get("message"):
-            st.success(s.pop("message"))
         if s.chat:
             st.info(s.chat[-1])
         with st.container(key="editbar"):
@@ -1108,7 +1185,7 @@ def main(preview=False):
             try:
                 direct=None if s.chat else (direct_train_edit(prompt) or timed_list(prompt))
                 if not direct and not key:
-                    st.info("Preview supports dated lists with explicit times, direct train edits and manual entries." if preview else "Set OPENAI_API_KEY to enable conversational editing.")
+                    st.info("Preview supports dated lists with explicit times and direct train edits." if preview else "Set OPENAI_API_KEY to enable conversational editing.")
                 else:
                     with st.spinner("Updating the calendar…"):
                         chat=s.chat+[prompt]
@@ -1145,26 +1222,6 @@ def main(preview=False):
                         if a not in other:
                             st.text(" · ".join(filter(None,[label,a["date"],when(a),a["name"],a["place"],a["notes"]])))
         display_grid(active,s,s.get("density","Auto"))
-        with st.container(key="manage"):
-            with st.expander("Add an activity manually"):
-                with st.form("manual",clear_on_submit=True):
-                    name=st.text_input("Activity")
-                    place=st.text_input("Venue or street address · optional")
-                    chosen=st.date_input("Day",s.selected,min_value=day(3),max_value=day(17),key="manual"+str(s.selected))
-                    start=st.text_input("Start · HH:MM, optional")
-                    end=st.text_input("End · HH:MM, optional")
-                    if st.form_submit_button("Add to draft"):
-                        try:
-                            s.draft=apply(active,[dict(action="add",id="",date=chosen.isoformat(),name=name,place=place,start=start,end=end)])
-                            s.update(chat=[],origin="",confirm=False)
-                            st.rerun()
-                        except ValueError as e:
-                            st.warning(str(e))
-            with st.expander("Display & sync"):
-                st.segmented_control("Display",["Auto","Wide","Compact"],key="density",default="Auto",required=True)
-                st.toggle("Activity photos",value=True,key="photos_enabled")
-                st.segmented_control("Photo placement",["Beside","Below","Header"],default="Beside",required=True,key="placement")
-                st.button("Refresh")
         st.divider()
         local=modified.astimezone(ZoneInfo("America/Chicago"))
         st.caption("Local preview" if preview else f"Amazon S3 · Last saved {local:%b %d, %Y · %I:%M %p %Z}")
@@ -1176,7 +1233,7 @@ def main(preview=False):
             if st.button("Save preview" if preview else "Save to S3",type="primary",disabled=not pending or conflict or s.confirm):
                 try:
                     if (sample_save if preview else save)(s.revision,active,None if s.origin=="undo" else rows):
-                        s.update(draft=None,origin="",chat=[],confirm=False,message="Preview saved in this session." if preview else "Saved to S3.")
+                        s.update(draft=None,origin="",chat=[],confirm=False)
                         st.rerun()
                     else:
                         st.error("S3 changed. Your draft was not saved. Refresh to review.")
