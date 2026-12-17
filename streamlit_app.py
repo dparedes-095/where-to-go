@@ -2,7 +2,7 @@
 import base64
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
-import calendar, json, os, re, hmac
+import calendar, json, os, re
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from html import escape
@@ -1138,30 +1138,86 @@ def destination_header(rows):
     <div class="route">Orlando<i></i>Seattle<i></i>Tokyo<i></i>Osaka<i></i>Tokyo<i></i>Seattle<i></i>Orlando</div>""")
 
 
+GOOGLE_METADATA="https://accounts.google.com/.well-known/openid-configuration"
+
+def google_access():
+    try:
+        auth=st.secrets["auth"]
+        provider=auth["google"]
+        emails=st.secrets["trip_access"]["emails"]
+        if (not isinstance(emails,list) or not emails
+                or not all(isinstance(e,str) and re.fullmatch(r"[^@\s]+@[^@\s]+",e.strip()) for e in emails)
+                or provider["server_metadata_url"]!=GOOGLE_METADATA
+                or not provider["client_id"].endswith(".apps.googleusercontent.com")
+                or not provider["client_secret"] or len(auth["cookie_secret"])<32
+                or not auth["redirect_uri"].endswith("/oauth2callback")):
+            return "setup"
+    except (KeyError,FileNotFoundError,TypeError,AttributeError):
+        return "setup"
+    if st.user.get("is_logged_in") is not True:
+        return "login"
+    email=st.user.get("email")
+    if (st.user.get("iss") in ("https://accounts.google.com","accounts.google.com")
+            and st.user.get("aud")==provider["client_id"]
+            and st.user.get("sub") and st.user.get("email_verified") is True
+            and isinstance(email,str) and email.strip().casefold() in {e.strip().casefold() for e in emails}):
+        return "allowed"
+    return "denied"
+
+def sign_in(status):
+    # Fixed public artwork. Never reveal the current destination or dates.
+    scene=""
+    try:
+        with ZipFile(Path(__file__).with_name("backgrounds.zip")) as pack:
+            photo=base64.b64encode(pack.read("0.webp")).decode("ascii")
+        scene=f"background:linear-gradient(#08152573,transparent 27%,#0c15222e 48%,#0c1522 99%),url(data:image/webp;base64,{photo}) 41% 40%/cover;"
+    except (OSError,KeyError,BadZipFile,RuntimeError):
+        pass
+    st.html("""<style>
+    .stApp [data-testid=stHeader]{background:transparent}
+    .stMainBlockContainer{padding-top:0}
+    .trip-cover{height:clamp(220px,52svh,600px);margin-left:calc(50% - 50vw);width:100vw;SCENE}
+    .trip-title{text-align:center;font:700 clamp(34px,5vw,48px) system-ui;letter-spacing:-1.6px;color:white;position:relative;margin:-8vh 0 24px}
+    .trip-title .sun{height:.5em;width:.5em;vertical-align:.07em}
+    .stApp .st-key-access{max-width:340px;margin:0 auto;text-align:center}
+    .stApp .st-key-google button{background:white!important;border:1px solid #747775!important;border-radius:28px;min-height:50px}
+    .stApp .st-key-google button p{color:#1f1f1f;font:500 16px Arial}
+    .stApp .st-key-google button p:before{content:"";display:inline-block;width:20px;height:20px;vertical-align:middle;margin-right:12px;background:url(data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyMSIgaGVpZ2h0PSIyMSIgdmlld0JveD0iMCAwIDE4IDE4Ij48cGF0aCBmaWxsPSIjNDI4NUY0IiBkPSJNMTcuNjQgOS4yMDVjMC0uNjM5LS4wNTctMS4yNTItLjE2NC0xLjg0MUg5djMuNDgxaDQuODQ0YTQuMTQgNC4xNCAwIDAgMS0xLjc5NiAyLjcxNnYyLjI1OGgyLjkwOWMxLjcwMi0xLjU2NyAyLjY4My0zLjg3NSAyLjY4My02LjYxNFoiLz48cGF0aCBmaWxsPSIjMzRBODUzIiBkPSJNOSAxOGMyLjQzIDAgNC40NjgtLjgwNiA1Ljk1Ny0yLjE4MWwtMi45MDktMi4yNThjLS44MDYuNTQtMS44MzcuODU5LTMuMDQ4Ljg1OS0yLjM0NCAwLTQuMzI4LTEuNTgzLTUuMDM2LTMuNzFILjk1N3YyLjMzMkE5IDkgMCAwIDAgOSAxOFoiLz48cGF0aCBmaWxsPSIjRkJCQzA1IiBkPSJNMy45NjQgMTAuNzFBNS40MSA1LjQxIDAgMCAxIDMuNjgyIDljMC0uNTkzLjEwMi0xLjE3LjI4Mi0xLjcxVjQuOTU4SC45NTdBOSA5IDAgMCAwIDAgOWMwIDEuNDUyLjM0OCAyLjgyNy45NTcgNC4wNDJaIi8+PHBhdGggZmlsbD0iI0VBNDMzNSIgZD0iTTkgMy41OGMxLjMyMSAwIDIuNTA4LjQ1NSAzLjQ0IDEuMzQ2bDIuNTgyLTIuNTgyQzEzLjQ2My44OTIgMTEuNDI2IDAgOSAwQTkgOSAwIDAgMCAuOTU3IDQuOTU4TDMuOTY0IDcuMjlDNC42NzIgNS4xNjMgNi42NTYgMy41OCA5IDMuNThaIi8+PC9zdmc+) center/contain no-repeat}
+    .stApp .st-key-google button:hover{background:#eaf1fa!important}
+    .access-note{font:14px/1.6 system-ui;color:#b9c8da;text-align:center}
+    </style><div class="trip-cover"></div><div class="trip-title"><i class="sun"></i>Japan 2027</div>""".replace("SCENE",scene))
+    with st.container(key="access"):
+        if status=="setup":
+            st.info("Private trip · Google sign-in setup is incomplete.")
+        elif status=="denied":
+            st.write("This trip is private. This Google account doesn't have access.")
+            if st.button("Switch account",width="stretch"):
+                st.logout()
+        else:
+            if st.button("Continue with Google",key="google",width="stretch"):
+                st.login("google")
+            st.html('<div class="access-note">Use the Google account invited to this trip.</div>')
+
+
 def main(preview=False):
     st.set_page_config(page_title="Japan 2027",page_icon="🇯🇵",layout="wide")
     st.html(THEME)
     s = st.session_state
     if preview:
         st.caption("Preview  /  Session only  ·  AWS and AI off")
-    if not preview and not s.get("authenticated"):
-        with st.form("login",clear_on_submit=True):
-            st.title("Japan 2027")
-            password = st.text_input("Password",type="password")
-            if st.form_submit_button("Enter"):
-                expected = secret("APP_PASSWORD")
-                if expected and hmac.compare_digest(password.encode(),str(expected).encode()):
-                    s.authenticated=True
-                    st.rerun()
-                else:
-                    st.error("Check your password and APP_PASSWORD configuration.")
-        return
+    else:
+        status=google_access()
+        if status!="allowed":
+            sign_in(status)
+            return
     try:
         version, rows, previous, modified = sample_load() if preview else load()
     except (BotoCoreError,ClientError,ValueError,KeyError,TypeError) as error:
         st.error(explain(error))
         st.caption("Saving is disabled until the itinerary loads.")
         st.button("Retry")
+        if not preview and st.button("Sign out"):
+            st.logout()
         return
     s.setdefault("selected",day(12) if preview else initial_day())
     s.setdefault("draft",None)
@@ -1284,6 +1340,11 @@ def main(preview=False):
                     # Empty overrides reveal the immutable hotel, flight and train schedule.
                     s.update(draft=[],origin="reset",confirm=False,chat=[])
                     st.rerun()
+
+    if not preview:
+        st.divider()
+        if st.button("Sign out",help="Save your draft before signing out."):
+            st.logout()
 
 if __name__=="__main__":
     import sys
