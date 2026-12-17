@@ -1,8 +1,5 @@
-"""Run with streamlit run japan.py. Requires streamlit==1.68.0 and plotly.
-Set APP_PASSWORD and OPENAI_API_KEY in Streamlit secrets. Optional TRIP_DB
-is a path on persistent server storage. All authenticated visitors share a plan.
-"""
-import calendar, json, os, re, sqlite3, hmac
+"""Japan 2027 · S3-backed itinerary with a fixed local template."""
+import calendar, json, os, re, hmac
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from html import escape
@@ -139,21 +136,99 @@ Preserve unrelated facts. Avoid duplicates. Never assume which Disney park. For 
     with urlopen(req,timeout=60) as response:
         return json.loads(json.load(response)["choices"][0]["message"]["content"])
 
-def db():
-    return sqlite3.connect(os.getenv("TRIP_DB","japan2027.sqlite3"),timeout=8)
+import boto3
+from botocore.exceptions import ClientError, BotoCoreError
+
+class SetupError(ValueError):
+    pass
+
+def remote():
+    def setting(name):
+        value=secret(name)
+        return value.strip() if isinstance(value,str) else ""
+    bucket=setting("TRIP_BUCKET")
+    region=setting("TRIP_REGION").lower()
+    if not bucket or not re.fullmatch(r"[a-z0-9.-]{3,63}",bucket):
+        raise SetupError("Check TRIP_BUCKET. Use the bucket name alone, without a URL or folder.")
+    if not region:
+        raise SetupError("Set TRIP_REGION to the bucket region code in Streamlit secrets.")
+    params={}
+    for field in ("AWS_ACCESS_KEY_ID","AWS_SECRET_ACCESS_KEY","AWS_SESSION_TOKEN"):
+        value=setting(field)
+        if value:
+            params[field.lower()]=value
+    if params:
+        for field in ("aws_access_key_id","aws_secret_access_key"):
+            if field not in params:
+                raise SetupError("Missing "+field.upper()+" in Streamlit secrets.")
+    return boto3.client("s3",region_name=region,**params), dict(Bucket=bucket,Key="activities.json")
+
+def explain(error):
+    if isinstance(error,SetupError):
+        return "Configuration · "+str(error)
+    if isinstance(error,ClientError):
+        code=error.response.get("Error",{}).get("Code","Unknown")
+        if not re.fullmatch(r"[A-Za-z0-9.]{1,50}",code):
+            code="Unknown"
+        hints={
+            "AccessDenied":"Check that activities.json exists at the bucket root, then check s3:GetObject for this exact file on the app user.",
+            "NoSuchKey":"Check the exact filename activities.json at the bucket root.",
+            "NoSuchBucket":"Check TRIP_BUCKET against the AWS bucket name.",
+            "SignatureDoesNotMatch":"Check that the two credentials belong to the same key and verify TRIP_REGION.",
+            "InvalidAccessKeyId":"Verify the key ID is active on the intended IAM user.",
+            "ExpiredToken":"Refresh the temporary AWS credentials.",
+            "InvalidToken":"Check AWS_SESSION_TOKEN and the matching temporary credentials.",
+            "AuthorizationHeaderMalformed":"Verify TRIP_REGION against the bucket's AWS Region.",
+            "PermanentRedirect":"Check the region and bucket name."
+        }
+        return "S3 GetObject · "+code+" · "+hints.get(code,"Check the AWS error code and retry.")
+    if isinstance(error,BotoCoreError):
+        code=type(error).__name__
+        hint="Check top-level AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY in Streamlit secrets." if "Credent" in code else "Check the region code and network connection."
+        return "AWS client · "+code+" · "+hint
+    if isinstance(error,(json.JSONDecodeError,UnicodeError)):
+        return "File format · S3 returned activities.json, but it is not valid UTF-8 JSON. Check its contents before replacing it."
+    return "Itinerary format · The saved activity or train data does not match this app's format."
 
 def load():
-    with db() as c:
-        c.execute("CREATE TABLE IF NOT EXISTS plan (id INTEGER PRIMARY KEY, version INTEGER, entries TEXT, previous TEXT)")
-        c.execute("INSERT OR IGNORE INTO plan VALUES (1,0,'[]',NULL)")
-        version, entries, previous = c.execute("SELECT version,entries,previous FROM plan WHERE id=1").fetchone()
-    return version,json.loads(entries),json.loads(previous) if previous else None
+    client,path=remote()
+    result=client.get_object(**path)
+    data=json.loads(result["Body"].read().decode("utf-8-sig"))
+    if isinstance(data,list):
+        data={"entries":data}
+    if not isinstance(data,dict):
+        raise ValueError("Invalid plan")
+    rows,previous=data["entries"],data.get("previous")
+    for plan in [rows]+([] if previous is None else [previous]):
+        if not isinstance(plan,list):
+            raise ValueError("Invalid entries")
+        seen=set()
+        for item in plan:
+            if not isinstance(item,dict) or not all(isinstance(item.get(k),str) for k in train_row(8)):
+                raise ValueError("Invalid activity")
+            key=item["id"]
+            if not key or key in seen:
+                raise ValueError("Invalid ID")
+            seen.add(key)
+            if key in train_ids:
+                if item != dict(train_row(train_ids[key]),start=item["start"]):
+                    raise ValueError("Invalid transfer")
+                apply([], [dict(action="train_time",id=key,start=item["start"])])
+            else:
+                apply([], [dict(item,id="",action="add")])
+    return result["ETag"],rows,previous,result["LastModified"]
 
-def save(version, rows, undo=False):
-    with db() as c:
-        result = c.execute("UPDATE plan SET previous=CASE WHEN ? THEN NULL ELSE entries END, entries=?,version=version+1 WHERE id=1 AND version=?",
-                           (undo,json.dumps(rows),version))
-        return result.rowcount == 1
+def save(version,rows,old):
+    client,path=remote()
+    data=dict(entries=rows,previous=old,revision=uuid4().hex)
+    try:
+        client.put_object(**path,Body=json.dumps(data).encode(),ContentType="application/json",IfMatch=version)
+    except ClientError as error:
+        if error.response["ResponseMetadata"]["HTTPStatusCode"] in (409,412):
+            return False
+        raise
+    return True
+
 
 def cards(d,rows):
     items = []
@@ -177,7 +252,7 @@ def cards(d,rows):
 CSS = """
 *{box-sizing:border-box}
 .month{background:#0f172a;color:#f8fafc;display:grid;grid-template-columns:repeat(7,minmax(0,1fr));border-radius:16px;overflow:hidden;font:14px system-ui}
-.weekday{text-align:center;padding:10px 0;font-size:11px;letter-spacing:1px;color:#b7c3d8}
+.pngBar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 0;font:14px system-ui}.download{background:#115e59;border:1px solid #0d9488;border-radius:9px;color:white;font:600 14px system-ui;padding:10px 15px;cursor:pointer}.download:hover{background:#0f766e}.weekday{text-align:center;padding:10px 0;font-size:11px;letter-spacing:1px;color:#b7c3d8}
 .cell{display:block;border:solid #344156;border-width:1px 1px 0 0;background:transparent;color:inherit;min-height:132px;padding:7px;text-align:left;font:inherit;align-content:start}
 .cell:disabled{opacity:.33;min-height:40px}
 .cell:enabled{cursor:pointer}
@@ -191,12 +266,97 @@ CSS = """
 .sea{background:#795331}.air{border-left:3px solid #fbbf24}.activity{background:#b64237}.rail{background:#475569}
 @media(max-width:670px){.month{min-width:690px}.wrap{overflow:auto}}
 """
-JS = """
+JS = r"""
 export default function({parentElement,data,setTriggerValue}) {
  const root = parentElement.querySelector('.wrap');
  const x = root.scrollLeft;
- root.innerHTML = data;
+ root.innerHTML = data.html;
  root.scrollLeft = x;
+ const download=parentElement.querySelector('.download');
+ const status=parentElement.querySelector('.pngStatus');
+ status.textContent=data.draft?'Includes unsaved changes':'Full month · Local times';
+ download.onclick=()=>{
+  try {
+   const canvas=document.createElement('canvas'), ctx=canvas.getContext('2d');
+   const col=248, pad=32, width=col*7+2*pad, top=158;
+   function font(size,weight=500){ctx.font=weight+' '+size+'px system-ui, sans-serif'}
+   function lines(text,size,weight){
+    font(size,weight);
+    const result=[];
+    let row='';
+    for(const word of text.split(/\s+/u)){
+     if(row && ctx.measureText(row+' '+word).width>198){result.push(row); row=''}
+     if(row) row+=' ';
+     for(const ch of word){
+      if(ctx.measureText(row+ch).width>198){result.push(row); row=''}
+      row+=ch;
+     }
+    }
+    return [...result,row];
+   }
+   const cells=Array.from(root.querySelectorAll('.cell'),cell=>{
+    const events=Array.from(cell.querySelectorAll('.pill'),el=>{
+     const title=lines(el.querySelector('b').textContent,16,700);
+     const sub=lines(el.querySelector('small').textContent,14,500);
+     return {title,sub,type:el.classList[1],height:23+title.length*21+sub.length*19};
+    });
+    return {num:cell.querySelector('strong').textContent,active:!cell.disabled,events,
+     height:events.reduce((sum,e)=>sum+e.height+7,52)};
+   });
+   const weeks=[];
+   for(let i=0;i<cells.length;i+=7){
+    const days=cells.slice(i,i+7);
+    weeks.push({days,h:Math.max(74,...days.map(d=>d.height))});
+   }
+   const height=top+weeks.reduce((n,w)=>n+w.h,0)+52;
+   const scale=Math.min(2,Math.sqrt(15000000/(width*height)),15000/height);
+   canvas.width=Math.floor(width*scale);canvas.height=Math.floor(height*scale);
+   ctx.scale(scale,scale);
+   function box(x,y,w,h,color,r=0){
+    ctx.fillStyle=color;ctx.beginPath();ctx.roundRect(x,y,w,h,r);ctx.fill();
+   }
+   function label(str,x,y,size,color='#f8fafc',weight=500,align='left'){
+    font(size,weight);ctx.fillStyle=color;ctx.textAlign=align;ctx.fillText(str,x,y);
+   }
+   const colors={air:'#334155',rail:'#475569',activity:'#b64237',sea:'#795331',hilton:'#175dbb',osaka:'#0d795f',tokyo:'#8722ae'};
+   box(0,0,width,height,'#0b1324');
+   box(pad,30,6,65,'#55e3c2',3);
+   label('JAPAN   /   03 – 17 FEB',pad+22,46,16,'#55e3c2',700);
+   label('February 2027',pad+20,94,41,'#ffffff',750);
+   label('Orlando  →  Seattle  →  Tokyo  →  Osaka  →  Tokyo  →  Seattle  →  Orlando',width-pad,88,18,'#dae4f6',500,'right');
+   box(pad,116,col*7,42,'#1d2c43');
+   'SUN MON TUE WED THU FRI SAT'.split(' ').forEach((d,i)=>label(d,pad+(i+.5)*col,143,15,'#cbd5e1',700,'center'));
+   let y=top;
+   for(const week of weeks){
+    week.days.forEach((d,i)=>{
+     const x=pad+i*col;
+     box(x,y,col,week.h,'#334155');
+     box(x+1,y+1,col-2,week.h-2,d.active?'#142137':'#0f192b');
+     label(d.num,x+14,y+30,19,d.active?'#ffffff':'#8191aa',700);
+     let cy=y+43;
+     for(const e of d.events){
+      box(x+9,cy,col-18,e.height,colors[e.type],11);
+      if(e.type==='air')box(x+9,cy+7,4,e.height-14,'#fbbf24',2);
+      let ty=cy+25;
+      for(const t of e.title){label(t,x+24,ty,16,'#fff',700);ty+=21}
+      for(const t of e.sub){label(t,x+24,ty,14,'#f1f5f9');ty+=19}
+      cy+=e.height+7;
+     }
+    });
+    y+=week.h;
+   }
+   label('All times local',pad,y+32,15,'#b7c3d8');
+   if(data.draft)label('DRAFT  ·  Unsaved changes',width-pad,y+32,15,'#fbbf24',700,'right');
+   canvas.toBlob(blob=>{
+    if(!blob){status.textContent='Image unavailable. Try another browser.';return}
+    const a=document.createElement('a');
+    a.href=URL.createObjectURL(blob);
+    a.download='Japan-February-2027'+(data.draft?'-draft':'')+'.png';
+    document.body.appendChild(a);a.click();a.remove();
+    setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+   },'image/png');
+  } catch(error){status.textContent='Unable to export. Try a current browser.'}
+ };
  root.onclick = e => {
    const node = e.target.closest('button[data-day]');
    if(node) setTriggerValue('pick',Number(node.dataset.day));
@@ -256,10 +416,24 @@ def main():
                 else:
                     st.error("Check your password and APP_PASSWORD configuration.")
         return
-    version, rows, previous = load()
+    try:
+        version, rows, previous, modified = load()
+    except (BotoCoreError,ClientError,ValueError,KeyError,TypeError) as error:
+        st.error(explain(error))
+        st.caption("Saving is disabled until the itinerary loads.")
+        st.button("Retry")
+        return
     s.setdefault("selected",day(3))
-    if s.get("revision")!=version:
-        s.update(revision=version,draft=None,chat=[])
+    s.setdefault("draft",None)
+    s.setdefault("confirm",False)
+    s.setdefault("origin","")
+    if s.draft is None:
+        if s.get("revision")!=version:
+            s.update(chat=[],confirm=False)
+        s.revision=version
+    conflict=s.revision!=version
+    if conflict:
+        st.warning("A newer itinerary is on S3. Your draft is preserved. Export it before discarding changes to reload the saved plan.")
     st.title("🇯🇵 Japan 2027")
     st.caption("FEB 3–17   ·   Orlando → Seattle → Tokyo → Osaka → Tokyo → Seattle → Orlando   ·   4 flights   ·   5 hotels   ·   11 nights in Japan")
     itinerary,air,stay = st.tabs(["Itinerary","Flights","Hotels"])
@@ -272,12 +446,8 @@ def main():
                 st.write(f"Feb {first} → Feb {last}   ·   {last-first} night"+("s" if last-first>1 else ""))
                 st.link_button("Google Maps","https://www.google.com/maps/search/?api=1&query="+quote_plus(name))
     with itinerary:
-        def commit(items,undo=False):
-            if not save(version,items,undo):
-                s.message="Another device saved changes. Review the latest plan and retry."
-            st.rerun()
         if s.get("message"):
-            st.warning(s.pop("message"))
+            st.success(s.pop("message"))
         if s.chat:
             st.info(s.chat[-1])
         with st.form("editor",clear_on_submit=True):
@@ -298,7 +468,7 @@ def main():
                             s.chat=chat+[reply["question"]]
                         else:
                             s.draft=apply(active,reply["changes"])
-                            s.chat=[]
+                            s.update(chat=[],origin="",confirm=False)
                         st.rerun()
                 except HTTPError as err:
                     st.error(f"Editor request failed (HTTP {err.code}). Your calendar is unchanged.")
@@ -306,19 +476,10 @@ def main():
                     st.error("Could not read the response. Try again.")
                 except ValueError as err:
                     st.warning(str(err))
-        with st.container(horizontal=True):
-            if s.draft is not None:
-                if st.button("Save changes",type="primary"):
-                    commit(active)
-                if st.button("Discard draft"):
-                    s.update(draft=None,chat=[])
-                    st.rerun()
-            elif previous is not None and st.button("Undo last save"):
-                commit(previous,True)
-            if s.chat and st.button("Cancel question"):
-                s.chat=[]
-                st.rerun()
-            st.button("Refresh")
+        if s.chat and st.button("Cancel question"):
+            s.chat=[]
+            st.rerun()
+        st.button("Refresh")
         if s.draft is not None:
             st.caption("Draft preview · Check the changes below before saving.")
             for label,items,other in [("Before",rows,active),("After",active,rows)]:
@@ -329,12 +490,12 @@ def main():
         with left:
             st.subheader("February 2027")
             st.caption("Select a day  ·  Local times  ·  Coral cards are editable activities")
-            grid=st.components.v2.component("japan_month",html='<div class="wrap"></div>',css=CSS,js=JS)
+            grid=st.components.v2.component("japan_month",html='<div class="wrap"></div><div class="pngBar"><button class="download">Download calendar PNG</button><small class="pngStatus"></small></div>' ,css=CSS,js=JS)
             def choose():
                 n=s["calendar"].get("pick")
                 if n in range(3,18):
                     s.selected=day(n)
-            grid(data=month(active,s.selected),key="calendar",on_pick_change=choose)
+            grid(data=dict(html=month(active,s.selected),draft=s.draft is not None),key="calendar",on_pick_change=choose)
         with right:
             st.subheader("Day-by-day plan")
             mode=st.radio("View",["Selected day","Full trip"],horizontal=True,label_visibility="collapsed")
@@ -357,12 +518,52 @@ def main():
                     if st.form_submit_button("Add to draft"):
                         try:
                             s.draft=apply(active,[dict(action="add",id="",date=chosen.isoformat(),name=name,start=start,end=end)])
-                            s.chat=[]
+                            s.update(chat=[],origin="",confirm=False)
                             st.rerun()
                         except ValueError as e:
                             st.warning(str(e))
-        st.caption("Saved activities are shared on this server. Use persistent storage for redeploys.")
-        st.download_button("Export saved activities",json.dumps(rows,indent=2,ensure_ascii=False),"activities.json","application/json")
+        st.divider()
+        st.subheader("Manage itinerary")
+        local=modified.astimezone(ZoneInfo("America/Chicago"))
+        st.caption(f"Amazon S3 · Last saved {local:%b %d, %Y · %I:%M %p %Z}")
+        pending=s.draft is not None
+        if pending:
+            st.warning({"reset":"Restored template · Unsaved changes","undo":"Undo preview · Unsaved changes"}.get(s.origin,"Unsaved changes"))
+        with st.container(horizontal=True):
+            if st.button("Save to S3",type="primary",disabled=not pending or conflict or s.confirm):
+                try:
+                    if save(s.revision,active,None if s.origin=="undo" else rows):
+                        s.update(draft=None,origin="",chat=[],confirm=False,message="Saved to S3.")
+                        st.rerun()
+                    else:
+                        st.error("S3 changed. Your draft was not saved. Refresh to review.")
+                except (BotoCoreError,ClientError,ValueError):
+                    st.error("Save could not be confirmed. Refresh to check S3. Your draft is still here.")
+            if st.button("Discard changes",disabled=not (pending or s.confirm or s.chat)):
+                s.update(draft=None,origin="",chat=[],confirm=False)
+                st.rerun()
+            if not pending and previous is not None and st.button("Undo last save",disabled=s.confirm):
+                s.update(draft=previous,origin="undo",chat=[])
+                st.rerun()
+            st.download_button("Export saved JSON",json.dumps(rows,indent=2,ensure_ascii=False),"activities.json","application/json")
+            if pending:
+                st.download_button("Export draft",json.dumps(active,indent=2,ensure_ascii=False),"draft.json","application/json")
+        st.divider()
+        st.markdown("**Reset itinerary**")
+        st.caption("Keep the original hotels, flights and train routes. Clear activities and train departure times.")
+        if st.button("Revert to template",disabled=conflict or s.confirm):
+            s.confirm=True
+            st.rerun()
+        if s.confirm:
+            st.warning("Replace your working draft with the original itinerary? Unsaved edits will be lost. S3 stays unchanged until you select Save to S3.")
+            with st.container(horizontal=True):
+                if st.button("Cancel"):
+                    s.confirm=False
+                    st.rerun()
+                if st.button("Restore template",disabled=conflict):
+                    # Empty overrides reveal the immutable hotel, flight and train schedule.
+                    s.update(draft=[],origin="reset",confirm=False,chat=[])
+                    st.rerun()
 
 if __name__=="__main__":
     main()
