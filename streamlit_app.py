@@ -183,6 +183,7 @@ to that date, including when other dates already have drafts. Use update/remove 
 changes to existing activities. Use existing ids to update/remove, empty id to add. null means preserve existing or unspecified on add,
 empty string clears a field. Dates YYYY-MM-DD. Resolve weekdays against trip dates, check day/date matches.
 Use selected date for 'this day'. Local 24-hour HH:MM start and end, separate from name.
+Preserve user-provided street addresses or venue branches in place. Never invent addresses.
 Always capture explicit times, e.g. 3pm is 15:00. Do not invent a start, end, place or duration.
 If only a date changes retain times. Shift both endpoints to preserve duration when moving a time range.
 For flexible clear both times. Compute explicit durations and relative offsets, ask if missing anchor.
@@ -296,6 +297,135 @@ def save(version,rows,old):
             return False
         raise
     return True
+
+
+# Offline venue directory. Area-only matches never generate a street address.
+# Format: neighborhood, public address, aliases (specific venues first).
+VENUES = [
+ ("castle","1-1 Osakajo, Chuo-ku, Osaka","osaka castle|osakajo|大阪城"),
+ ("usj","2-1-33 Sakurajima, Konohana-ku, Osaka","universal studios japan|usj|super nintendo world|ユニバーサルスタジオジャパン"),
+ ("intex","1-5-102 Nanko-Kita, Suminoe-ku, Osaka","intex osaka|osaka auto messe|インテックス大阪"),
+ ("bay","1-1-10 Kaigandori, Minato-ku, Osaka","kaiyukan|osaka aquarium|tempozan marketplace|海遊館"),
+ ("sky","1-1-88 Oyodonaka, Kita-ku, Osaka","umeda sky building|梅田スカイビル"),
+ ("nak","3-2-4 Nakanoshima, Kita-ku, Osaka","conrad osaka"),
+ ("market","2-4-1 Nipponbashi, Chuo-ku, Osaka","kuromon market|kuromon ichiba|黒門市場"),
+ ("yasaka","2-9-19 Motomachi, Naniwa-ku, Osaka","namba yasaka|難波八阪神社"),
+ ("sumiyoshi","2-9-89 Sumiyoshi, Sumiyoshi-ku, Osaka","sumiyoshi taisha|sumiyoshi grand shrine|住吉大社"),
+ ("housing","6-4-20 Tenjinbashi, Kita-ku, Osaka","osaka museum of housing and living|大阪くらしの今昔館"),
+ ("dot","1-10-3 Dotonbori, Chuo-ku, Osaka","glico sign|glico running man|glico man"),
+ ("shin","1-8-3 Shinsaibashisuji, Chuo-ku, Osaka","shinsaibashi parco|parco shinsaibashi"),
+ ("umeda","Daimaru Umeda 13F, 3-1-1 Umeda, Kita-ku, Osaka","nintendo osaka|nintendo store osaka"),
+ ("parco","Shibuya PARCO 6F, 15-1 Udagawacho, Shibuya, Tokyo","nintendo tokyo|nintendo store tokyo|pokemon center shibuya|pokemon centre shibuya"),
+ ("parco","15-1 Udagawacho, Shibuya, Tokyo","shibuya parco|parco shibuya"),
+ ("tree","1-1-2 Oshiage, Sumida, Tokyo","tokyo skytree|tokyo sky tree|東京スカイツリー"),
+ ("tower","4-2-8 Shibakoen, Minato, Tokyo","tokyo tower|東京タワー"),
+ ("land","1-1 Maihama, Urayasu, Chiba","tokyo disneyland|tokyo disney land|東京ディズニーランド"),
+ ("sea","1-13 Maihama, Urayasu, Chiba","tokyo disneysea|disneysea|disney sea|ディズニーシー"),
+ ("asakusa","2-3-1 Asakusa, Taito, Tokyo","sensoji|senso ji|浅草寺"),
+ ("inari","68 Fukakusa Yabunouchicho, Fushimi-ku, Kyoto","fushimi inari|伏見稲荷"),
+ ("gold","1 Kinkakujicho, Kita-ku, Kyoto","kinkakuji|kinkaku ji|golden pavilion|金閣寺"),
+ ("kiyo","1-294 Kiyomizu, Higashiyama-ku, Kyoto","kiyomizu dera|kiyomizudera|清水寺"),
+ ("hilton","6-6-2 Nishi-Shinjuku, Shinjuku, Tokyo","hilton tokyo shinjuku|hilton tokyo$"),
+ ("conrad","1-9-1 Higashi-Shinbashi, Minato, Tokyo","conrad tokyo"),
+ ("ueno","9-83 Ueno Park, Taito, Tokyo","ueno zoo|ueno zoological gardens|上野動物園"),
+ ("lego","2-2-1 Kinjo-futo, Minato-ku, Nagoya","legoland japan|legoland nagoya"),
+ ("dot","","dotonbori|道頓堀"),("shin","","shinsaibashi|心斎橋"),
+ ("ame","","amerikamura|america mura|amemura"),("namba","","namba|難波"),
+ ("bay","","tempozan|天保山"),("park","","nakanoshima park|中之島公園"),
+ ("umeda","","umeda|osaka station"),("arashi","","arashiyama|嵐山"),
+ ("gion","","gion|祇園"),("kyoto","","kyoto station|京都駅"),
+ ("shibuya","","shibuya|hachiko|渋谷"),("hara","","harajuku|takeshita street|原宿"),
+ ("shinjuku","","shinjuku|新宿"),("akiba","","akihabara|akiba|秋葉原"),
+ ("ginza","","ginza|銀座"),("asakusa","","asakusa|浅草"),("ueno","","ueno|上野"),
+]
+# Conservative planning ranges in minutes. These are hand-set, not timetable results.
+WALKS = {
+ "bay bay":(5,15),"parco parco":(2,5),"parco shibuya":(8,15),
+ "market dot":(10,20),"market namba":(10,20),"dot namba":(5,15),
+ "dot shin":(10,20),"dot ame":(10,15),"shin ame":(5,15),
+ "market shin":(20,30),"namba yasaka":(10,20),"yasaka dot":(15,25),
+ "nak park":(15,25),"umeda sky":(15,25),"hara parco":(15,25),
+ "shibuya hara":(20,30),"hilton shinjuku":(15,25),"kiyo gion":(20,35),
+ "ginza conrad":(15,25)
+}
+TRANSIT = {
+ "castle dot":(30,45),"castle shin":(30,45),"castle market":(30,45),
+ "castle nak":(25,40),"castle umeda":(30,45),"shin sky":(25,40),
+ "dot sky":(30,45),"dot nak":(20,35),"shin nak":(20,30),"market nak":(20,35),
+ "market bay":(35,50),"bay ame":(35,50),"bay dot":(35,50),"bay intex":(20,35),
+ "usj nak":(35,50),"intex nak":(40,60),"nak sumiyoshi":(40,55),
+ "sumiyoshi yasaka":(25,40),"yasaka park":(25,40),"park housing":(20,35),
+ "housing nak":(25,40),"nak kyoto":(50,75),"nak inari":(65,95),
+ "kyoto inari":(15,25),"inari arashi":(50,75),"arashi gold":(35,55),
+ "kyoto arashi":(30,50),"kyoto gion":(20,35),"gion inari":(25,40),
+ "inari kiyo":(30,45),"gold kiyo":(50,75),"arashi gion":(40,60),
+ "asakusa tree":(15,25),"akiba ueno":(10,20),"ueno asakusa":(15,25),
+ "akiba asakusa":(20,30),"shibuya shinjuku":(15,25),"shinjuku parco":(20,35),
+ "hilton parco":(25,40),"hilton shibuya":(25,40),"hilton hara":(20,35),
+ "conrad tower":(15,30),"conrad sea":(45,70),"conrad land":(40,60),
+ "shibuya ginza":(25,40),"ginza akiba":(15,25),"shibuya akiba":(30,45),
+ "land sea":(15,30)
+}
+HOPS={tuple(sorted(pair.split())):(mode,*span)
+      for mode,table in (("Walk",WALKS),("Transit + walk",TRANSIT)) for pair,span in table.items()}
+
+def normalize_place(value):
+    import unicodedata
+    text=unicodedata.normalize("NFKD",value.casefold())
+    return re.sub(r"[^\w]+"," ","".join(c for c in text if not unicodedata.combining(c))).strip()
+
+def locate(a):
+    # Explicit street addresses take precedence. Don't infer a specific branch from a chain.
+    place=a["place"].strip()
+    explicit=bool(re.search(r"\d+[-−–]\d+|^\d+\s+\D|丁目|番地",place))
+    fields=[normalize_place(x) for x in (place,a["name"])]
+    for zone,address,aliases in VENUES:
+        if any(re.search(r"(?<![a-z0-9])(?:"+aliases+r")(?![a-z0-9])",v) for v in fields):
+            return zone,place if explicit else address
+    return None,place if explicit else ""
+
+def minutes(t):
+    return int(t[:2])*60+int(t[3:]) if t else None
+
+def day_advice(n,rows):
+    acts=[a for a in rows if a["date"]==day(n).isoformat() and a["id"] not in train_ids]
+    advice=[]
+    prior=[]
+    for a in acts:
+        zone,address=locate(a)
+        start,end=minutes(a["start"]),minutes(a["end"])
+        warnings=[]
+        travel=""
+        if start is not None:
+            for b,bs,be in prior:
+                if bs is None:
+                    continue
+                if end is not None and be is not None:
+                    overlap=min(end,be)-max(start,bs)
+                    if overlap>0:
+                        warnings.append(f'{overlap} min overlap with {b["name"]}')
+                elif start==bs:
+                    warnings.append(f'Same start as {b["name"]}')
+                elif (be is not None and bs<start<be) or (end is not None and start<bs<end):
+                    warnings.append(f'Time conflict with {b["name"]}')
+            for train in rows:
+                if train["id"]==f"train-{n}" and train["start"]:
+                    t=minutes(train["start"])
+                    if t==start or end is not None and start<t<end:
+                        warnings.append("Conflicts with train departure")
+        if advice:
+            last=advice[-1]
+            hop=HOPS.get(tuple(sorted([last["zone"],zone]))) if zone and last["zone"] else None
+            if hop and not warnings:
+                mode,lo,hi=hop
+                travel=f"{mode} · ~{lo}–{hi} min"
+                if start is not None and last["end"] is not None:
+                    gap=start-last["end"]
+                    if 0<=gap<hi:
+                        warnings.append(("Too little time" if gap<lo else "Tight connection")+f" · {gap} min available")
+        advice.append(dict(zone=zone,address=address,travel=travel,warnings=warnings,end=end))
+        prior.append((a,start,end))
+    return advice
 
 
 def cards(d,rows):
@@ -526,11 +656,15 @@ export default function({parentElement,data,setTriggerValue}) {
   let y=418;
   const colors={activity:'#f48a76',air:'#edbf71',rail:'#afc6de',hilton:'#69adff',osaka:'#72d0b0',tokyo:'#cca4fe',sea:'#d9af81'};
   const marks=[];
-  for(const [kind,title,sub,detail] of d.events){
+  for(const [idx,[kind,title,sub,detail]] of d.events.entries()){
+    const hint=d.hints[idx];
+    if(hint.travel)y=line(hint.travel,y,30,'#acc0da')+18;
     const start=y-32;
     y=line(sub,y,34,colors[kind],true);
     y=line(title,y+9,46,'#ffffff',true);
     y=line(detail,y,32,'#c2cedc');
+    if(hint.address)y=line(hint.address,y,30,'#92d6c7');
+    for(const msg of hint.warnings||[])y=line(msg,y,30,'#ffbf71');
     marks.push([start,y-start-16,colors[kind]]);y+=65;
   }
   const height=Math.max(1920,y+220);
@@ -595,6 +729,9 @@ def month(rows,selected):
             use = day(3)<=d<=day(17)
             attr = f'data-day="{d.day}"' if use else "disabled"
             state = " chosen" if d==selected else ""
+            if use and any(a["warnings"] for a in day_advice(d.day,rows)):
+                state+=" flagged"
+                attr+=' title="Check schedule for overlaps or short transfers"'
             html += f'<button type="button" class="cell{state}" {attr}><strong>{d.day}</strong>'
             if use:
                 for color,title,sub,_ in cards(d,rows):
@@ -621,12 +758,20 @@ def info(n,rows):
     city={3:"Orlando → Seattle",4:"Seattle → Tokyo",8:"Tokyo → Osaka",13:"Osaka → Tokyo",
           16:"Tokyo → Seattle",17:"Seattle → Orlando"}.get(n,"Osaka" if 8<n<13 else "Tokyo")
     events=[]
+    hints=[]
+    advice=iter(day_advice(n,rows))
     for kind,title,sub,detail in cards(day(n),rows):
+        hint=next(advice) if kind=="activity" else {}
+        hints.append(hint)
+        if hint.get("address"):
+            address=hint["address"]
+            if detail==address or detail.startswith(address+" · "):
+                detail=detail[len(address):].removeprefix(" · ")
         if sub=="Stay night":
             first,last=next((a,b) for hotel,a,b,_ in hotels if hotel==title)
             sub=f"Night {n-first+1} of {last-first}"
         events.append([kind,title,sub,detail])
-    return dict(n=n,city=city,date=f"{day(n):%A}, Feb {n}",events=events)
+    return dict(n=n,hints=hints,city=city,date=f"{day(n):%A}, Feb {n}",events=events)
 
 def day_view(item,tomorrow):
     n=item["n"]
@@ -634,8 +779,15 @@ def day_view(item,tomorrow):
     <div class="dayhead"><strong>{item['date']}</strong><div>
     <button aria-label="Previous day" data-jump="{n-1}" {'disabled' if n==3 else ''}>‹</button>
     <button aria-label="Next day" data-jump="{n+1}" {'disabled' if n==17 else ''}>›</button></div></div>"""
-    for kind,title,sub,detail in item["events"]:
-        html+=f'<section><i class="{kind}"></i><div><small>{escape(sub)}</small><b>{escape(title)}</b><span>{escape(detail)}</span></div></section>'
+    for (kind,title,sub,detail),hint in zip(item["events"],item["hints"]):
+        if hint.get("travel"):
+            html+=f'<div class="hop">{escape(hint["travel"])}</div>'
+        extra=""
+        if hint.get("address"):
+            extra=f'<details class="address"><summary>Address</summary>{escape(hint["address"])}</details>'
+        for msg in hint.get("warnings",[]):
+            extra+=f'<div class="caution">{escape(msg)}</div>' 
+        html+=f'<section><i class="{kind}"></i><div><small>{escape(sub)}</small><b>{escape(title)}</b><span>{escape(detail)}</span>{extra}</div></section>'
     if not any(e[0]=="activity" for e in item["events"]):
         html+='<p>Open for activities</p>'
     if tomorrow:
@@ -649,6 +801,12 @@ GRID_HTML="""
 <div class="pngBar"><button class="download">Month PNG ↓</button><button class="portrait">Day PNG ↓</button><button class="pdf">Trip PDF ↓</button><small class="pngStatus"></small></div></div>
 """
 EXTRA="""
+.cell.flagged strong::after{content:"";display:inline-block;width:6px;height:6px;background:#ffbf71;border-radius:50%;margin:0 0 3px 5px}
+.address{font-size:13px;color:#c2cedc;line-height:1.5;user-select:text;margin-top:4px}
+.address summary{font-size:12px;color:#92d6c7;cursor:pointer;width:fit-content}
+.hop{font-size:12px;color:#afc1d6;padding:7px 0 7px 18px;border-top:1px solid #263549}
+.caution{font-size:12px;color:#ffbf71;margin-top:5px;line-height:1.45}
+
 .shell{font:14px system-ui;color:#eef3fa;container-type:inline-size}
 .toolbar,.dayhead,.pngBar,.modes{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .toolbar{margin:3px 0 17px}.toolbar h2{font-size:23px;letter-spacing:-.7px;margin:0}
@@ -850,6 +1008,9 @@ def sample_load():
     if "sample" not in s:
         entries=[dict(action="add",id="",date=day(n).isoformat(),name=name,start=t,place=place)
                  for n,name,t,place in [(6,"Coffee","09:00",""),(6,"Side street shops","11:00",""),(6,"Lunch","13:00",""),(6,"Drinks","19:00",""),(7,"LEGO store","10:00",""),(7,"Nintendo store","13:00",""),(9,"Shrine","09:00",""),(9,"Zoo","14:00",""),(10,"Universal Studios Japan","09:00","Osaka"),(12,"Car show","15:00","Intex Osaka"),(12,"Dinner","19:00",""),(14,"Disney","","")]]
+        for name,start,end in [("Osaka Castle","09:00","11:00"),("Dotonbori stroll","11:15","12:45"),
+                               ("Shinsaibashi PARCO","13:15","15:00"),("Coffee break","14:45","15:30")]:
+            entries.append(dict(action="add",id="",date=day(11).isoformat(),name=name,start=start,end=end))
         entries.append(dict(action="train_time",id="train-8",start="10:05"))
         s.sample=("preview",apply([],entries),None,datetime.now(timezone.utc))
     return s.sample
@@ -988,12 +1149,13 @@ def main(preview=False):
             with st.expander("Add an activity manually"):
                 with st.form("manual",clear_on_submit=True):
                     name=st.text_input("Activity")
+                    place=st.text_input("Venue or street address · optional")
                     chosen=st.date_input("Day",s.selected,min_value=day(3),max_value=day(17),key="manual"+str(s.selected))
                     start=st.text_input("Start · HH:MM, optional")
                     end=st.text_input("End · HH:MM, optional")
                     if st.form_submit_button("Add to draft"):
                         try:
-                            s.draft=apply(active,[dict(action="add",id="",date=chosen.isoformat(),name=name,start=start,end=end)])
+                            s.draft=apply(active,[dict(action="add",id="",date=chosen.isoformat(),name=name,place=place,start=start,end=end)])
                             s.update(chat=[],origin="",confirm=False)
                             st.rerun()
                         except ValueError as e:
