@@ -274,9 +274,8 @@ export default function({parentElement,data,setTriggerValue}) {
  root.scrollLeft = x;
  const download=parentElement.querySelector('.download');
  const status=parentElement.querySelector('.pngStatus');
- status.textContent=data.draft?'Includes unsaved changes':'Full month · Local times';
- download.onclick=()=>{
-  try {
+ status.textContent=data.draft?'Includes unsaved changes':'Local times';
+ function monthCanvas(){
    const canvas=document.createElement('canvas'), ctx=canvas.getContext('2d');
    const col=248, pad=32, width=col*7+2*pad, top=158;
    function font(size,weight=500){ctx.font=weight+' '+size+'px system-ui, sans-serif'}
@@ -347,20 +346,128 @@ export default function({parentElement,data,setTriggerValue}) {
    }
    label('All times local',pad,y+32,15,'#b7c3d8');
    if(data.draft)label('DRAFT  ·  Unsaved changes',width-pad,y+32,15,'#fbbf24',700,'right');
-   canvas.toBlob(blob=>{
-    if(!blob){status.textContent='Image unavailable. Try another browser.';return}
-    const a=document.createElement('a');
-    a.href=URL.createObjectURL(blob);
-    a.download='Japan-February-2027'+(data.draft?'-draft':'')+'.png';
-    document.body.appendChild(a);a.click();a.remove();
-    setTimeout(()=>URL.revokeObjectURL(a.href),60000);
-   },'image/png');
-  } catch(error){status.textContent='Unable to export. Try a current browser.'}
+   return canvas;
+ }
+ download.onclick=()=>monthCanvas().toBlob(b=>deliver(b,'Japan-February-2027'+suffix+'.png'));
+ const shell=parentElement.querySelector('.shell'), panel=shell.querySelector('.panel');
+ const screen=window.matchMedia('(max-width: 980px)');
+ function view(mode){
+  shell.dataset.mode=mode;
+  panel.innerHTML=mode==='trip'?data.all:data.today;
+  for(const b of shell.querySelectorAll('[data-mode] button[data-mode]'))b.setAttribute('aria-pressed',String(mode===b.dataset.mode));
+ }
+ function layout(){
+  const compact=data.density==='Compact'||(data.density==='Auto'&&screen.matches);
+  const profile=data.density+compact;
+  if(shell.dataset.profile!==profile){
+   shell.dataset.profile=profile;
+   shell.dataset.density=compact?'compact':'wide';
+   view(compact?'day':'month');
+  }else view(shell.dataset.mode);
+ }
+ layout();
+ if(shell.unlisten)shell.unlisten();
+ screen.addEventListener('change',layout);
+ shell.unlisten=()=>screen.removeEventListener('change',layout);
+ shell.onclick=e=>{
+   const b=e.target.closest('button');
+   if(!b)return;
+   if(b.dataset.mode)view(b.dataset.mode);
+   const n=Number(b.dataset.jump||b.dataset.day);
+   if(n){
+    if(shell.dataset.density==='compact' || shell.clientWidth<1030)view('day');
+    setTriggerValue('pick',n);
+   }
  };
- root.onclick = e => {
-   const node = e.target.closest('button[data-day]');
-   if(node) setTriggerValue('pick',Number(node.dataset.day));
+ const suffix=data.draft?'-draft':'';
+ function deliver(blob,name){
+  if(!blob){status.textContent='Export failed. Try another browser.';return}
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);a.download=name;
+  document.body.appendChild(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+ }
+ function portrait(d){
+  const c=document.createElement('canvas'),g=c.getContext('2d');
+  const font=(size,bold)=>g.font=(bold?700:450)+' '+size+'px system-ui, sans-serif';
+  const ops=[];
+  function line(text,y,size,color,bold=false){
+   font(size,bold);
+   let r='';
+   for(const w of text.split(/\s+/)){
+    if(r && g.measureText(r+' '+w).width>838){ops.push([r,y,size,color,bold]);r='';y+=size+14}
+    if(r)r+=' ';
+    for(const ch of w){
+     if(g.measureText(r+ch).width>838){ops.push([r,y,size,color,bold]);r='';y+=size+14}
+     r+=ch;
+    }
+   }
+   if(r){ops.push([r,y,size,color,bold]);y+=size+14}
+   return y;
+  }
+  let y=418;
+  const colors={activity:'#f48a76',air:'#edbf71',rail:'#afc6de',hilton:'#69adff',osaka:'#72d0b0',tokyo:'#cca4fe',sea:'#d9af81'};
+  const marks=[];
+  for(const [kind,title,sub,detail] of d.events){
+    const start=y-32;
+    y=line(sub,y,34,colors[kind],true);
+    y=line(title,y+9,46,'#ffffff',true);
+    y=line(detail,y,32,'#c2cedc');
+    marks.push([start,y-start-16,colors[kind]]);y+=65;
+  }
+  const height=Math.max(1920,y+220);
+  const factor=Math.min(1,14500/height);
+  c.width=Math.floor(1080*factor);c.height=Math.floor(height*factor);
+  g.scale(factor,factor);
+  const text=(s,x,y,z,color='#fff',b=false)=>{font(z,b);g.fillStyle=color;g.fillText(s,x,y,930)};
+  g.fillStyle='#101b2b';g.fillRect(0,0,1080,height);
+  g.fillStyle='#fa756a';g.beginPath();g.arc(90,94,17,0,Math.PI*2);g.fill();
+  text('JAPAN 2027',130,107,35,'white',true);
+  text('DAY '+(d.n-2)+' / 15',754,107,32,'#a8bccf',true);
+  text(d.date,72,237,78,'#ffffff',true);
+  text(d.city,75,307,43,'#86d7c2');
+  for(const [a,h,color] of marks){g.fillStyle=color;g.fillRect(77,a,8,h)}
+  for(const [s,y,z,color,b] of ops)text(s,122,y,z,color,b);
+  const next=data.days[d.n-2];
+  if(next)text('Tomorrow   /   '+next.city,75,height-161,38,'#b7cdde',true);
+  text('Local times'+(data.draft?'    •    Unsaved draft':''),75,height-76,32,'#a8b7c9');
+  return c;
+ }
+ shell.querySelector('.portrait').onclick=()=>{
+   const d=data.days[data.selected-3];
+   portrait(d).toBlob(b=>deliver(b,'Japan-2027-02-'+String(d.n).padStart(2,'0')+suffix+'.png'));
  };
+ // Embed each canvas as one JPEG page in a local, self-contained PDF.
+ shell.querySelector('.pdf').onclick=async e=>{
+   const button=e.currentTarget;button.disabled=true;
+   try{
+    status.textContent='Preparing 16 pages…';
+    const chunks=[],offsets=[0];let length=0;
+    function put(v){const a=typeof v==='string'?new TextEncoder().encode(v):v; chunks.push(a);length+=a.length}
+    function obj(n,text){offsets[n]=length;put(n+' 0 obj\n'+text+'\nendobj\n')}
+    put('%PDF-1.4\n');
+    obj(1,'<< /Type /Catalog /Pages 2 0 R >>');
+    obj(2,'<< /Type /Pages /Count 16 /Kids ['+Array.from({length:16},(_,i)=>(3+i*3)+' 0 R').join(' ')+'] >>');
+    for(let i=0;i<=15;i++){
+      const c=i?portrait(data.days[i-1]):monthCanvas();
+      const jpg=await new Promise(resolve=>c.toBlob(resolve,'image/jpeg',0.93));
+      const w=c.width/3,h=c.height/3,n=3+i*3;
+      const draw='q '+w+' 0 0 '+h+' 0 0 cm /Photo Do Q\n';
+      obj(n,'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 '+w+' '+h+'] /Resources << /XObject << /Photo '+(n+2)+' 0 R >> >> /Contents '+(n+1)+' 0 R >>');
+      obj(n+1,'<< /Length '+draw.length+' >>\nstream\n'+draw+'endstream');
+      offsets[n+2]=length;
+      put((n+2)+' 0 obj\n<< /Type /XObject /Subtype /Image /Width '+c.width+' /Height '+c.height+' /BitsPerComponent 8 /ColorSpace /DeviceRGB /Filter /DCTDecode /Length '+jpg.size+' >>\nstream\n');
+      put(new Uint8Array(await jpg.arrayBuffer()));put('\nendstream\nendobj\n');c.width=1;
+    }
+    const start=length;
+    put('xref\n0 '+offsets.length+'\n0000000000 65535 f \n');
+    for(const off of offsets.slice(1))put(String(off).padStart(10,'0')+' 00000 n \n');
+    put('trailer\n<< /Size '+offsets.length+' /Root 1 0 R >>\nstartxref\n'+start+'\n%%EOF\n');
+    deliver(new Blob(chunks,{type:'application/pdf'}),'Japan-2027'+suffix+'.pdf');
+    status.textContent='16 pages · Local times';
+   }catch(err){status.textContent='PDF unavailable. Try PNG.'}finally{button.disabled=false}
+ };
+ return ()=>shell.unlisten();
 }
 """
 def month(rows,selected):
@@ -383,28 +490,183 @@ def secret(name):
     except FileNotFoundError:
         return ""
 
+def initial_day():
+    now=datetime.now(timezone.utc)
+    local=now.astimezone(ZoneInfo("Asia/Tokyo"))
+    if now < datetime(2027,2,5,6,5,tzinfo=timezone.utc):
+        local=now.astimezone(ZoneInfo("America/Los_Angeles" if now.day in (4,5) else "America/New_York"))
+    elif now>=datetime(2027,2,16,18,5,tzinfo=timezone.utc):
+        local=now.astimezone(ZoneInfo("America/Los_Angeles"))
+    return local.date() if day(3)<=local.date()<=day(17) else day(3)
+
+def info(n,rows):
+    city={3:"Orlando → Seattle",4:"Seattle → Tokyo",8:"Tokyo → Osaka",13:"Osaka → Tokyo",
+          16:"Tokyo → Seattle",17:"Seattle → Orlando"}.get(n,"Osaka" if 8<n<13 else "Tokyo")
+    events=[]
+    for kind,title,sub,detail in cards(day(n),rows):
+        if sub=="Stay night":
+            first,last=next((a,b) for hotel,a,b,_ in hotels if hotel==title)
+            sub=f"Night {n-first+1} of {last-first}"
+        events.append([kind,title,sub,detail])
+    return dict(n=n,city=city,date=f"{day(n):%A}, Feb {n}",events=events)
+
+def day_view(item,tomorrow):
+    n=item["n"]
+    html=f"""<article><div class="kicker">DAY {n-2:02} / 15　 ·　 {item['city']}</div>
+    <div class="dayhead"><strong>{item['date']}</strong><div>
+    <button aria-label="Previous day" data-jump="{n-1}" {'disabled' if n==3 else ''}>‹</button>
+    <button aria-label="Next day" data-jump="{n+1}" {'disabled' if n==17 else ''}>›</button></div></div>"""
+    for kind,title,sub,detail in item["events"]:
+        html+=f'<section><i class="{kind}"></i><div><small>{escape(sub)}</small><b>{escape(title)}</b><span>{escape(detail)}</span></div></section>'
+    if not any(e[0]=="activity" for e in item["events"]):
+        html+='<p>Open for activities</p>'
+    if tomorrow:
+        html+=f'<button class="next" data-jump="{n+1}">Tomorrow　 ·　 {tomorrow["city"]}　 →</button>'
+    return html+'</article>'
+
+GRID_HTML="""
+<div class="shell"><div class="toolbar"><h2>February 2027</h2>
+<div class="modes"><button data-mode="day">Day</button><button data-mode="month">Month</button><button data-mode="trip">Full trip</button></div></div>
+<div class="layout"><div class="wrap"></div><div class="panel"></div></div>
+<div class="pngBar"><button class="download">Month PNG ↓</button><button class="portrait">Day PNG ↓</button><button class="pdf">Trip PDF ↓</button><small class="pngStatus"></small></div></div>
+"""
+EXTRA="""
+.shell{font:14px system-ui;color:#eef3fa;container-type:inline-size}
+.toolbar,.dayhead,.pngBar,.modes{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.toolbar{margin:3px 0 17px}.toolbar h2{font-size:23px;letter-spacing:-.7px;margin:0}
+.shell button:not(.cell){background:#121e2d;color:#cad5e2;font:600 13px system-ui;cursor:pointer;border:1px solid #2b394a;border-radius:9px;padding:10px 14px}
+.modes{gap:3px;background:#121e2d;border-radius:12px;padding:4px}
+.shell .modes button:not(.cell){border:0;padding:8px 15px}
+.shell button[aria-pressed=true]:not(.cell),.shell button:hover:not(.cell){background:#31455b;color:white}
+.shell button:disabled{opacity:.42;cursor:default}
+.layout{display:grid;grid-template-columns:minmax(0,2.45fr) minmax(306px,1fr);gap:24px}
+.wrap{overflow:auto}.month{min-width:710px;border:1px solid #2a394a;border-radius:13px;background:#101b2b}
+.cell{display:flex;flex-direction:column;align-items:stretch;padding:7px;min-height:128px;vertical-align:top;border-color:#2a394a}
+.cell strong{align-self:flex-start;padding:3px;font-size:13px}.cell:disabled{min-height:45px}
+.pill{font-size:12px;padding:7px 8px;border-radius:7px;background:#25374c}
+.pill small{font-size:11px;color:#f0f5fb;margin-top:3px}
+.hilton{background:#285484}.sea{background:#745638}.osaka{background:#206552}.tokyo{background:#674887}
+.activity{background:#a7473f}.rail{background:#415768}.air{background:#26374b;border-color:#eebc69}
+.chosen{box-shadow:inset 0 0 0 2px #8ed4c7;background:#1b2e40}
+.panel{min-width:0;border-left:1px solid #2a394a;padding-left:23px}
+article{padding:6px 0 15px;overflow-wrap:anywhere}
+.kicker{font-size:11px;letter-spacing:1px;text-transform:uppercase;color:#92d6c7;font-weight:650}
+.dayhead{margin:10px 0 17px;font-size:21px;letter-spacing:-.6px}
+.shell .dayhead button{font-size:19px;padding:4px 11px}
+section{display:flex;gap:14px;padding:16px 0;border-top:1px solid #263549}
+section div{min-width:0}section i{flex:none;width:4px;border-radius:3px}
+section small,section span,article p{font-size:13px;color:#b3c1d3}
+section b{display:block;font-size:16px;margin:4px 0}
+section span{white-space:pre-wrap}
+.shell .next{width:100%;text-align:left;margin:14px 0}
+.pngBar{justify-content:flex-start;padding:16px 0 4px;gap:8px}
+.pngStatus{font-size:12px;color:#b8c7d9}
+.shell[data-mode=day] .layout,.shell[data-mode=trip] .layout{display:block;max-width:780px;margin:auto}
+.shell:not([data-mode=month]) .wrap{display:none}
+.shell:not([data-mode=month]) .panel{border:0;padding:0}
+.shell[data-mode=trip] article{margin-bottom:18px;padding:20px;background:#121e2d;border-radius:12px}
+.shell[data-mode=trip] .dayhead div,.shell[data-mode=trip] .next,.shell[data-mode=trip] .portrait{display:none}
+.shell[data-mode=trip] .panel{display:grid;gap:10px}
+.shell[data-density=compact]{max-width:720px;margin:auto}
+.shell[data-density=compact] .layout{display:block}
+.shell[data-density=compact] .panel{border:0;padding:16px 0 0}
+@container(max-width:1030px){.shell .layout{display:block}.shell .panel{border:none;padding:18px 0 0}.shell .month{min-width:760px}}
+@container(max-width:520px){.toolbar h2{font-size:17px}.shell .modes button:not(.cell){padding:7px 8px;font-size:12px}.shell .pngBar button:not(.cell){padding:10px 8px;font-size:12px}.dayhead{font-size:21px}.shell .dayhead button{padding:6px 14px}}
+"""
+THEME="""
+<style>
+.stApp,[data-testid="stHeader"],[data-testid="stBottom"]>div{background:#0c1522;color:#f2f5fa;color-scheme:dark}
+.stMainBlockContainer{max-width:1650px;padding:3.8rem 3.5% 5rem}
+.stApp [data-testid="stMarkdownContainer"],.stApp [data-testid="stWidgetLabel"],.stApp [data-baseweb=tab]{color:#dce6f2}
+.stApp [data-testid="stCaptionContainer"] p{color:#aabbd1}
+.stApp [data-baseweb=tab][aria-selected=true]{color:white;font-weight:650}
+.stApp [data-baseweb=tab-highlight]{background:#f77b70}
+.stApp [data-baseweb=tab-list]{gap:30px}
+.stApp [data-testid="stForm"],.stApp details{border:1px solid #29394d;background:#111e2e;border-radius:14px}
+.stApp summary,.stApp details summary span{color:#dce6f2}
+.stApp [data-baseweb=textarea],.stApp [data-baseweb=input],.stApp textarea,.stApp input{background:#172638;color:#eff5fc;-webkit-text-fill-color:#eff5fc}
+.stApp textarea::placeholder,.stApp input::placeholder{-webkit-text-fill-color:#9eadbf}
+.stApp button[kind*=econdary],.stApp a[kind*=econdary]{background:#172638;border-color:#33465b;color:#fff}
+.stApp button[kind*=rimary]{background:#94ddca;border:none}
+.stApp button[kind*=rimary] p{color:#102321!important;font-weight:650}
+.stApp .st-key-passes,.stApp .st-key-lodging,.stApp .st-key-manage{max-width:970px;margin:auto}
+.brand{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.brand strong{font:650 34px system-ui;letter-spacing:-1.4px;color:white}
+.sun{display:inline-block;background:#fa7268;border-radius:50%;height:19px;width:19px;margin-right:12px}
+.brand small,.muted{color:#aec1d5;font:500 13px system-ui}.brand small{margin-left:22px}
+.state{color:#92dbc4;font-size:13px}.route{margin-top:16px;display:flex;align-items:center;gap:12px;font-size:13px;color:#b8cadd}
+.route i{height:1px;flex:1;background:#334359}
+.pass{background:#142236;border:1px solid #2f4157;border-radius:16px;padding:22px 25px;color:#e7edf7}
+.pass .line{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.pass .line strong{font-size:21px}.pass .codes{font:bold 33px system-ui;letter-spacing:-1px}
+.pass .travel{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;border-top:1px dashed #3a4e65;margin-top:17px;padding-top:14px}
+.pass .travel div:last-child{text-align:right}.pass a{color:#92decb;font-weight:600;text-decoration:none}
+.pass small{color:#b7c8da}.pass .tag{font:650 12px system-ui;color:#90d7c8;letter-spacing:1px}
+.stApp .st-key-command{margin-bottom:6px}
+.stApp .st-key-command [data-testid="stForm"]{border:0;background:none}
+.stApp .st-key-command [data-baseweb=textarea]{border:1px solid #35475e;border-radius:10px;overflow:hidden}
+.stApp .st-key-command [data-baseweb=textarea]:focus-within{border-color:#90d7c8}
+.stApp .st-key-editbar{display:none}
+@media(max-width:980px){
+.stApp .st-key-editbar{display:block}
+.stApp:has(.st-key-editbar input:not(:checked)) .st-key-command{display:none}
+.stApp .st-key-editbar label{cursor:pointer}
+}
+@media(max-width:980px){.route,.brand small{display:none}.brand strong{font-size:26px}.pass{padding:14px}.pass .codes{font-size:25px}.stMainBlockContainer{padding:3.6rem 4% 4rem}.pass .line strong{font-size:18px}.state{font-size:11px}}
+</style>
+"""
+def display_grid(active,s,density):
+    grid=st.components.v2.component("japan_month",html=GRID_HTML,css=CSS+EXTRA,js=JS)
+    def choose():
+        n=s["calendar"].get("pick")
+        if n in range(3,18):
+            s.selected=day(n)
+    days=[info(n,active) for n in range(3,18)]
+    pages=[day_view(d,days[i+1] if i<14 else None) for i,d in enumerate(days)]
+    grid(data=dict(html=month(active,s.selected),draft=s.draft is not None,density=density,
+                   selected=s.selected.day,days=days,today=pages[s.selected.day-3],all="".join(pages)),
+         key="calendar",on_pick_change=choose)
+
+def sample_load():
+    s=st.session_state
+    if "sample" not in s:
+        entries=[dict(action="add",id="",date=day(n).isoformat(),name=name,start=t,place=place)
+                 for n,name,t,place in [(10,"Universal Studios Japan","09:00","Osaka"),(12,"Car show","15:00","Intex Osaka"),(12,"Dinner","19:00",""),(14,"Disney","","")]]
+        entries.append(dict(action="train_time",id="train-8",start="10:05"))
+        s.sample=("preview",apply([],entries),None,datetime.now(timezone.utc))
+    return s.sample
+
+def sample_save(version,rows,old):
+    st.session_state.sample=(uuid4().hex,rows,old,datetime.now(timezone.utc))
+    return True
+
 def flight_tab():
     st.caption("All flight times are local. The timeline uses UTC to show elapsed time.")
     chart = go.Figure()
     for src,dst,n,start,m,end,cabin in flights:
         label = f"{src} → {dst}"
-        with st.container(border=True):
-            st.markdown(f"**{label}**  ·  {cabin}")
+        with st.container():
             def stamp(num,t,airport):
                 return datetime.fromisoformat(f"{day(num)}T{t}").replace(tzinfo=ZoneInfo(zones[airport]))
             a,b = stamp(n,start,src),stamp(m,end,dst)
             h,minutes = divmod(int((b-a).total_seconds()/60),60)
             detail = f"Feb {n} · {clock(start)} {a:%Z} → Feb {m} · {clock(end)} {b:%Z}  ·  {h}h {minutes:02}m"
-            st.write(detail)
+            cities=dict(MCO="Orlando",SEA="Seattle",NRT="Narita")
+            st.html(f"""<div class="pass"><div class="line"><span class="tag">{cabin}</span><small>{h}h {minutes:02}m</small></div>
+            <div class="travel"><div><span class="codes">{src}</span>　<small>{cities[src]}</small><br>{clock(start)} {a:%Z}<br><small>{a:%a}, Feb {n}</small></div>
+            <div>✈</div><div><small>{cities[dst]}</small>　<span class="codes">{dst}</span><br>{clock(end)} {b:%Z}<br><small>{b:%a}, Feb {m}</small></div></div></div>""")
             chart.add_bar(y=[label],x=[(b-a).total_seconds()*1000],base=[a.astimezone(timezone.utc).replace(tzinfo=None).isoformat()],
                           orientation="h",hovertemplate=detail+"<extra></extra>",marker_color="#8962C0" if cabin==jal else "#3B82D0")
     chart.update_layout(height=230,xaxis_type="date",yaxis_autorange="reversed",showlegend=False,margin=dict(t=8,b=10))
     st.plotly_chart(chart)
 
-def main():
+def main(preview=False):
     st.set_page_config(page_title="Japan 2027",page_icon="🇯🇵",layout="wide")
+    st.html(THEME)
     s = st.session_state
-    if not s.get("authenticated"):
+    if preview:
+        st.caption("Preview  /  Session only  ·  AWS and AI off")
+    if not preview and not s.get("authenticated"):
         with st.form("login",clear_on_submit=True):
             st.title("Japan 2027")
             password = st.text_input("Password",type="password")
@@ -417,13 +679,13 @@ def main():
                     st.error("Check your password and APP_PASSWORD configuration.")
         return
     try:
-        version, rows, previous, modified = load()
+        version, rows, previous, modified = sample_load() if preview else load()
     except (BotoCoreError,ClientError,ValueError,KeyError,TypeError) as error:
         st.error(explain(error))
         st.caption("Saving is disabled until the itinerary loads.")
         st.button("Retry")
         return
-    s.setdefault("selected",day(3))
+    s.setdefault("selected",day(12) if preview else initial_day())
     s.setdefault("draft",None)
     s.setdefault("confirm",False)
     s.setdefault("origin","")
@@ -434,31 +696,39 @@ def main():
     conflict=s.revision!=version
     if conflict:
         st.warning("A newer itinerary is on S3. Your draft is preserved. Export it before discarding changes to reload the saved plan.")
-    st.title("🇯🇵 Japan 2027")
-    st.caption("FEB 3–17   ·   Orlando → Seattle → Tokyo → Osaka → Tokyo → Seattle → Orlando   ·   4 flights   ·   5 hotels   ·   11 nights in Japan")
+    pending=s.draft is not None
+    state="Unsaved draft" if pending else ("Sample itinerary" if preview else "Saved to S3")
+    st.html(f'<div class="brand"><div><strong><i class="sun"></i>Japan 2027</strong><small>February 3 – 17　 /　 15 days</small></div><span class="state">●　{state}</span></div><div class="route">Orlando<i></i>Seattle<i></i>Tokyo<i></i>Osaka<i></i>Tokyo<i></i>Seattle<i></i>Orlando</div>')
     itinerary,air,stay = st.tabs(["Itinerary","Flights","Hotels"])
-    with air:
+    with air,st.container(key="passes"):
         flight_tab()
-    with stay:
-        for name,first,last,_ in hotels:
-            with st.container(border=True):
-                st.markdown(f"**{name}**")
-                st.write(f"Feb {first} → Feb {last}   ·   {last-first} night"+("s" if last-first>1 else ""))
-                st.link_button("Google Maps","https://www.google.com/maps/search/?api=1&query="+quote_plus(name))
+    with stay,st.container(key="lodging"):
+        for i,(name,first,last,color) in enumerate(hotels,1):
+            nights=last-first
+            place=["Seattle","Tokyo","Osaka","Tokyo","Seattle"][i-1]
+            accent=dict(sea="#bd976a",hilton="#689edf",osaka="#76c2a2",tokyo="#b399dc")[color]
+            st.html(f"""<div class="pass" style="border-left:4px solid {accent}">
+            <div class="line"><span class="tag" style="color:{accent}">0{i}　 /　 {place.upper()}</span><small>{nights} night{'s' if nights>1 else ''}</small></div>
+            <div class="line" style="margin-top:12px"><strong>{name}</strong><a href="https://www.google.com/maps/search/?api=1&query={quote_plus(name)}" target="_blank" rel="noopener noreferrer">Map ↗</a></div>
+            <div class="muted" style="margin-top:7px">{day(first):%a}, Feb {first}　 →　 {day(last):%a}, Feb {last}</div></div>""")
     with itinerary:
         if s.get("message"):
             st.success(s.pop("message"))
         if s.chat:
             st.info(s.chat[-1])
-        with st.form("editor",clear_on_submit=True):
-            prompt=st.text_area("Edit your itinerary",height=76,placeholder="Car show Friday the 12th at 3pm, Universal Wednesday the 10th, Disney Sunday the 14th")
-            submitted=st.form_submit_button("Update draft",type="primary")
+        with st.container(key="editbar"):
+            st.checkbox("Edit itinerary",key="show_editor")
+        with st.container(key="command"):
+            with st.form("editor",clear_on_submit=True,border=False):
+                cmd,submit=st.columns([5,1],vertical_alignment="center")
+                prompt=cmd.text_area("Edit your itinerary",label_visibility="collapsed",height=70,placeholder="Edit your itinerary…  Try ‘Update the train on the 8th to 10:05 AM’")
+                submitted=submit.form_submit_button("Update draft",type="primary",width="stretch")
         active = s.draft if s.draft is not None else rows
         if submitted and prompt.strip():
-            key=secret("OPENAI_API_KEY")
+            key="" if preview else secret("OPENAI_API_KEY")
             direct = None if s.chat else direct_train_edit(prompt)
             if not key and not direct:
-                st.error("Set OPENAI_API_KEY to enable conversational editing.")
+                st.info("Preview supports direct train time changes and manual activities. Run without --preview for AI editing." if preview else "Set OPENAI_API_KEY to enable conversational editing.")
             else:
                 try:
                     with st.spinner("Updating the calendar…"):
@@ -479,36 +749,15 @@ def main():
         if s.chat and st.button("Cancel question"):
             s.chat=[]
             st.rerun()
-        st.button("Refresh")
+
         if s.draft is not None:
             st.caption("Draft preview · Check the changes below before saving.")
             for label,items,other in [("Before",rows,active),("After",active,rows)]:
                 for a in items:
                     if a not in other:
                         st.text(" · ".join(filter(None,[label,a["date"],when(a),a["name"],a["place"],a["notes"]])))
-        left,right=st.columns([2,1])
-        with left:
-            st.subheader("February 2027")
-            st.caption("Select a day  ·  Local times  ·  Coral cards are editable activities")
-            grid=st.components.v2.component("japan_month",html='<div class="wrap"></div><div class="pngBar"><button class="download">Download calendar PNG</button><small class="pngStatus"></small></div>' ,css=CSS,js=JS)
-            def choose():
-                n=s["calendar"].get("pick")
-                if n in range(3,18):
-                    s.selected=day(n)
-            grid(data=dict(html=month(active,s.selected),draft=s.draft is not None),key="calendar",on_pick_change=choose)
-        with right:
-            st.subheader("Day-by-day plan")
-            mode=st.radio("View",["Selected day","Full trip"],horizontal=True,label_visibility="collapsed")
-            for d in ([s.selected] if mode=="Selected day" else [day(n) for n in range(3,18)]):
-                st.markdown(f"**{d:%A, %B %d}** · Day {d.day-2} of 15")
-                for color,title,sub,detail in cards(d,active):
-                    with st.container(border=True):
-                        st.text(title)
-                        st.text(sub)
-                        if detail:
-                            st.text(detail)
-                if not any(a["id"] not in train_ids and a["date"]==d.isoformat() for a in active):
-                    st.caption("No activities planned")
+        display_grid(active,s,s.get("density","Auto"))
+        with st.container(key="manage"):
             with st.expander("Add an activity manually"):
                 with st.form("manual",clear_on_submit=True):
                     name=st.text_input("Activity")
@@ -522,18 +771,21 @@ def main():
                             st.rerun()
                         except ValueError as e:
                             st.warning(str(e))
+            with st.expander("Display & sync"):
+                st.segmented_control("Display",["Auto","Wide","Compact"],key="density",default="Auto",required=True)
+                st.button("Refresh")
         st.divider()
-        st.subheader("Manage itinerary")
         local=modified.astimezone(ZoneInfo("America/Chicago"))
-        st.caption(f"Amazon S3 · Last saved {local:%b %d, %Y · %I:%M %p %Z}")
+        st.caption("Local preview" if preview else f"Amazon S3 · Last saved {local:%b %d, %Y · %I:%M %p %Z}")
         pending=s.draft is not None
         if pending:
             st.warning({"reset":"Restored template · Unsaved changes","undo":"Undo preview · Unsaved changes"}.get(s.origin,"Unsaved changes"))
-        with st.container(horizontal=True):
-            if st.button("Save to S3",type="primary",disabled=not pending or conflict or s.confirm):
+        actions=st.bottom if pending else st
+        with actions.container(horizontal=True):
+            if st.button("Save preview" if preview else "Save to S3",type="primary",disabled=not pending or conflict or s.confirm):
                 try:
-                    if save(s.revision,active,None if s.origin=="undo" else rows):
-                        s.update(draft=None,origin="",chat=[],confirm=False,message="Saved to S3.")
+                    if (sample_save if preview else save)(s.revision,active,None if s.origin=="undo" else rows):
+                        s.update(draft=None,origin="",chat=[],confirm=False,message="Preview saved in this session." if preview else "Saved to S3.")
                         st.rerun()
                     else:
                         st.error("S3 changed. Your draft was not saved. Refresh to review.")
@@ -545,6 +797,7 @@ def main():
             if not pending and previous is not None and st.button("Undo last save",disabled=s.confirm):
                 s.update(draft=previous,origin="undo",chat=[])
                 st.rerun()
+        with st.expander("JSON backups"):
             st.download_button("Export saved JSON",json.dumps(rows,indent=2,ensure_ascii=False),"activities.json","application/json")
             if pending:
                 st.download_button("Export draft",json.dumps(active,indent=2,ensure_ascii=False),"draft.json","application/json")
@@ -555,7 +808,7 @@ def main():
             s.confirm=True
             st.rerun()
         if s.confirm:
-            st.warning("Replace your working draft with the original itinerary? Unsaved edits will be lost. S3 stays unchanged until you select Save to S3.")
+            st.warning("Replace your working draft with the original itinerary? Unsaved edits will be lost. The saved plan stays unchanged until you explicitly save.")
             with st.container(horizontal=True):
                 if st.button("Cancel"):
                     s.confirm=False
@@ -566,4 +819,5 @@ def main():
                     st.rerun()
 
 if __name__=="__main__":
-    main()
+    import sys
+    main(preview="--preview" in sys.argv)
