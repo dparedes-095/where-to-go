@@ -1096,7 +1096,7 @@ def flight_tab():
 
 TRAIN_MINUTES = 150  # Planning estimate. No live tracking.
 
-def chapter(rows,now):
+def journey_state(rows, now):
     def instant(n,t,airport):
         return datetime.fromisoformat(f"{day(n)}T{t}").replace(tzinfo=ZoneInfo(zones[airport])).astimezone(timezone.utc)
     def train(n):
@@ -1105,37 +1105,141 @@ def chapter(rows,now):
     def arrival(i):
         _,airport,_,_,n,t,_=flights[i]
         return instant(n,t,airport)
-    index=sum(now>=a for a in [arrival(1),train(8),train(13),arrival(2)])
-    city=("Seattle","Tokyo","Osaka","Tokyo","Seattle")[index]
-    local=now.astimezone(ZoneInfo(zones["SEA" if city=="Seattle" else "NRT"])).date()
-    delta=(local-day(3)).days
+    stops=[arrival(0),arrival(1),train(8),train(13),arrival(2),arrival(3)]
+    index=sum(now>=a for a in stops)
+    airport=("MCO","SEA","NRT","NRT","NRT","SEA","MCO")[index]
+    local=now.astimezone(ZoneInfo(zones[airport]))
+    delta=(local.date()-day(3)).days
     note=(f"{-delta} day{'s' if delta!=-1 else ''} until departure" if delta<0 else
-          f"Day {delta+1} of 15" if delta<15 else "February 2027")
-    return index,city+" · "+("Washington" if city=="Seattle" else "Japan"),note
+          "Journey complete" if index==6 else f"Day {delta+1} of 15")
+    slot=0 if 5<=local.hour<11 else 1 if 11<=local.hour<17 else 2 if 17<=local.hour<23 else 3
+    greeting=(("おはようございます","こんにちは","こんばんは","おやすみなさい") if airport=="NRT" else
+              ("Good morning","Good afternoon","Good evening","Good night"))[slot]
+    return index,note,greeting, bool(index and now-stops[index-1]<timedelta(hours=24))
+
+STAMPS=[
+    ("Seattle","SEA","03","355a79","M-5 11L0 -16L5 11M-10 -5H10L0 -9Z M-7 5H7"),
+    ("Shinjuku","新宿","05","a43f38","M-12 11V-11H-4V-3H4V-11H12V11ZM-8 -7V7M8 -7V7M0 1V8"),
+    ("Osaka","大阪","08","296557","M-14 10H14M-10 9V3M10 9V3M-14 3L0 -4L14 3ZM-10 -4L0 -11L10 -4ZM0 -15V-11"),
+    ("Shiodome","汐留","13","735080","M-10 11Q-2 2 0 -16Q2 2 10 11Q0 1 -10 11M-6 -3H6M-5 2H5"),
+    ("Seattle","SEA","16","355a79","M-17 8L-4 -10L0 -9L13 8ZM-10 -2L-5 0L-2 -4L3 -1L6 -1M-16 12H16"),
+    ("Orlando","MCO","17","925532","M-5 10Q0 3 -3 -7Q-10 -10 -15 -4M-3 -7Q2 -13 11 -7M-3 -7Q6 -7 8 1M-3 -7Q-8 -16 -12 -13M-15 11H15")
+]
+
+def passport(index):
+    stamps=[]
+    for n,(place,label,date_code,color,path) in enumerate(STAMPS,1):
+        # Embed as an image because Streamlit strips inline SVG.
+        svg=f'''<svg xmlns="http://www.w3.org/2000/svg" style="color:#{color}" viewBox="-60 -60 120 120">
+        <g fill="none" stroke="currentColor" stroke-width="1.8"><circle r="54"/><circle r="49" stroke-dasharray="2 2"/><path d="{path}" stroke-linejoin="round"/></g>
+        <g fill="currentColor" text-anchor="middle" font-weight="bold"><text y="-25" font-size="11" letter-spacing="1">{place.upper()}</text>
+        <text y="27" font-size="14">{label}</text><text y="39" font-size="9">{date_code} FEB 27</text></g></svg>'''
+        encoded=base64.b64encode(svg.encode()).decode("ascii")
+        status="collected" if n<=index else "upcoming"
+        angle=(-6,4,-3,6,-5,3)[n-1]
+        stamps.append(f'''<div class="seal" style="transform:rotate({angle}deg);opacity:{1 if n<=index else .19}">
+        <img alt="{place}, February {date_code}, {status}" src="data:image/svg+xml;base64,{encoded}"></div>''')
+    return f'''<dialog aria-label="Travel passport"><form method="dialog"><button aria-label="Close passport">×</button></form>
+    <div style="font:26px Georgia">旅の記録</div>Japan 2027　 /　 {index} of 6 stamps
+    <div class="seals">{''.join(stamps)}</div>Based on scheduled arrivals and estimated train times.</dialog>'''
+
+JOURNEY_UI="""
+<style>
+#jp27 .destination{text-align:right;font:500 12px system-ui;color:#e1e9f2;text-shadow:0 1px 5px #051120}
+#jp27 .destination b{display:block;font-size:11px;text-transform:uppercase;letter-spacing:1.6px;color:#adf0e1;margin-bottom:4px}
+#jp27 button.sun{border:none;padding:0;position:relative;cursor:pointer}
+#jp27 .sun:after{content:'';position:absolute;inset:-11px}
+#jp27 .sun:hover,#jp27 .sun:focus-visible{box-shadow:0 0 0 5px #fa726833}
+#jp27 .route .past{color:#82b9b4}
+#jp27 .route i.past{background:#649893}
+#jp27 .route .here{color:#adf0e1;font-weight:650;text-shadow:0 0 12px #adf0e166}
+#jp27 .here:before{content:'';display:inline-block;width:6px;height:6px;background:#adf0e1;border-radius:50%;margin:0 7px 2px 0;box-shadow:0 0 0 4px #adf0e119}
+#jp27 dialog{background:#f5efdf;color:#504639;border:0;border-radius:16px;width:min(480px,92vw);padding:24px;font:13px system-ui;color-scheme:light}
+#jp27 dialog::backdrop{background:#040b18bb;backdrop-filter:blur(4px)}
+#jp27 form{float:right}
+#jp27 form button{background:none;border:none;color:#504639;font-size:24px;cursor:pointer}
+#jp27 .seals{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:24px 0}
+#jp27 .seal img{width:100%;display:block}
+@media(max-width:700px){
+#jp27 .brand{gap:4px;flex-wrap:nowrap}
+#jp27 .destination b{font-size:10px;letter-spacing:.7px}
+#jp27 .destination{font-size:11px}
+#jp27 .brand strong{font-size:clamp(18px,5.6vw,23px)}
+#jp27 .sun{height:14px;width:14px;margin-right:7px}
+#jp27 .hello{display:block}
+#jp27 .sep{display:none}
+#jp27 .seals{grid-template-columns:repeat(2,1fr);margin:14px 0}
+}
+</style>
+<script>
+(()=>{
+ const root=document.getElementById('jp27');
+ if(!root)return;
+ const n=Number(root.dataset.stop),dlg=root.querySelector('dialog');
+ const motion=!matchMedia('(prefers-reduced-motion: reduce)').matches;
+ function first(type){
+   const key='japan2027.'+type+'.'+n;
+   try{if(localStorage.getItem(key))return false;localStorage.setItem(key,'1');return true}
+   catch{return false}
+ }
+ root.querySelector('.sun').onclick=()=>{
+   dlg.showModal();
+   if(n && first('stamp') && motion)root.querySelectorAll('.seal')[n-1].animate(
+    [{scale:1.45,opacity:0},{scale:.94,offset:.8},{scale:1,opacity:1}],{duration:320,easing:'ease-out'});
+ };
+ dlg.onclick=e=>{if(e.target===dlg && !dlg.matches(':hover'))dlg.close()};
+ if(n && root.dataset.fresh==='1' && first('arrival') && motion){
+   const app=root.closest('.stApp');
+   if(app && n>=2 && n<=5 && typeof KeyframeEffect!=='undefined' && 'pseudoElement' in KeyframeEffect.prototype){
+     const prior=document.createElement('style');
+     prior.textContent='.stApp.jpArrival{background:var(--previous-scene),#0c1522}';
+     root.append(prior);
+     app.classList.add('jpArrival');
+     app.animate([{opacity:0},{opacity:1}],{pseudoElement:'::before',duration:700,easing:'ease'});
+     setTimeout(()=>{prior.remove();app.classList.remove('jpArrival')},750);
+   }
+   const title=root.querySelector('.destination b'),original=title.textContent;
+   title.textContent=['','01 · Seattle','02 · Welcome back, Tokyo','03 · Osaka 大阪','04 · Tokyo, once more','05 · Seattle','06 · Welcome home'][n];
+   title.animate([{opacity:0,transform:'translateY(4px)'},{opacity:1}],700);
+   setTimeout(()=>{title.textContent=original;title.animate([{opacity:.2},{opacity:1}],350)},2100);
+ }
+})();
+</script>"""
 
 @st.fragment(run_every=30)
 def destination_header(rows):
-    index,city,note=chapter(rows,datetime.now(timezone.utc))
+    index,note,greeting,fresh=journey_state(rows,datetime.now(timezone.utc))
+    names=["Orlando","Seattle","Tokyo","Osaka","Tokyo","Seattle","Orlando"]
+    city=names[index]+" · "+("Japan" if 2<=index<=4 else "Washington" if index in (1,5) else "Florida")
+    if index==0: city='Next · Seattle'
+    route=""
+    for k,name in enumerate(names):
+        if k:
+            route+=f'<i class="{"past" if k<=index else ""}"></i>'
+        status="here" if k==index else "past" if k<index else ""
+        route+=f'<span class="{status}">{name}</span>'
     scene=""
+    image_index=max(0,min(4,index-1))
     try:
         with ZipFile(Path(__file__).with_name("backgrounds.zip")) as z:
-            photo=base64.b64encode(z.read(f"{index}.webp")).decode("ascii")
-        focus=[36,46,50,39,40][index]
-        scene=f""".stApp:before{{content:"";position:absolute;inset:0 0 auto;height:clamp(300px,31vw,490px);
+            photo=base64.b64encode(z.read(f"{image_index}.webp")).decode("ascii")
+            previous=""
+            if fresh and 2<=index<=5:
+                prev=base64.b64encode(z.read(f"{image_index-1}.webp")).decode("ascii")
+                previous=f""".stApp{{--previous-scene:linear-gradient(180deg,#08142473,#081424a6 38%,#0c1522 97%) top/100% clamp(300px,31vw,490px) no-repeat,url(data:image/webp;base64,{prev}) center top/100% auto no-repeat}}"""
+        focus=[36,46,50,39,40][image_index]
+        scene=f"""{previous}.stApp:before{{content:"";position:absolute;inset:0 0 auto;height:clamp(300px,31vw,490px);
         pointer-events:none;background:linear-gradient(180deg,#08142473,#081424a6 38%,#0c1522 97%),
         linear-gradient(90deg,#08142461,transparent 55%,#08142488),url(data:image/webp;base64,{photo}) center {focus}% / cover no-repeat}}
+        @media(prefers-reduced-motion:no-preference){{.stApp:before{{transition:background-position .7s ease}}}}
         .stApp [data-testid="stHeader"]{{background:transparent}}"""
     except (OSError,KeyError,BadZipFile,RuntimeError):
         pass
-    st.html(f"""<style>{scene}
-    .destination{{text-align:right;font:500 12px system-ui;color:#e1e9f2;text-shadow:0 1px 5px #051120}}
-    .destination b{{display:block;font-size:11px;text-transform:uppercase;letter-spacing:1.6px;color:#adf0e1;margin-bottom:4px}}
-    @media(max-width:700px){{.brand{{gap:4px;flex-wrap:nowrap}}
-    .destination b{{font-size:10px;letter-spacing:.7px}}.destination{{font-size:11px}}.brand strong{{font-size:23px}}}}
-    </style>
-    <div class="brand"><div><strong><i class="sun"></i>Japan 2027</strong><small>February 3 – 17　 /　 15 days</small></div>
-    <div class="destination" title="Scheduled arrivals · Train arrival estimated"><b>{city}</b>{note}</div></div>
-    <div class="route">Orlando<i></i>Seattle<i></i>Tokyo<i></i>Osaka<i></i>Tokyo<i></i>Seattle<i></i>Orlando</div>""")
+    # Only fixed labels, derived numbers and bundled artwork enter this HTML.
+    st.html(f"""<style>{scene}</style><div id="jp27" data-stop="{index}" data-fresh="{int(fresh)}">
+    <div class="brand"><div><strong><button type="button" aria-label="Travel passport" title="旅の記録" class="sun"></button>Japan 2027</strong><small>February 3 – 17　 /　 15 days</small></div>
+    <div class="destination" title="Scheduled arrivals · Train arrival estimated"><b>{city}</b><span class="hello">{greeting}</span><span class="sep"> · </span>{note}</div></div>
+    <div class="route">{route}</div>{passport(index)}</div>"""+JOURNEY_UI,unsafe_allow_javascript=True)
 
 
 GOOGLE_METADATA="https://accounts.google.com/.well-known/openid-configuration"
@@ -1231,7 +1335,7 @@ def main(preview=False):
     if conflict:
         st.warning("A newer itinerary is on S3. Your draft is preserved. Export it before discarding changes to reload the saved plan.")
     pending=s.draft is not None
-    destination_header(s.draft if pending else rows)
+    destination_header(rows)
     itinerary,air,stay = st.tabs(["Itinerary","Flights","Hotels"])
     with air,st.container(key="passes"):
         flight_tab()
